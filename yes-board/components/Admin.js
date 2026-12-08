@@ -1,0 +1,700 @@
+'use client';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  UNITS, MEMBER_TYPES, ITEM_KINDS, MEETING_STATUS, OUTCOMES, TASK_STATUS, VOTES,
+  uid, tally, unitName, memberLabel, meetingWhen, itemsOf, fmtDate,
+} from '@/lib/model';
+import { Pill, KindPill, OutcomePill, VoteBar, dueLabel, Toast, todayStr } from './ui';
+
+const H = { 'content-type': 'application/json', 'x-yes-board': '1' };
+async function call(url, body, method = 'POST') {
+  const r = await fetch(url, { method, headers: H, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { location.href = '/admin/login'; throw new Error('로그인이 필요합니다.'); }
+  if (!r.ok) throw new Error(j.error || '처리하지 못했습니다.');
+  return j;
+}
+
+export default function Admin() {
+  const [doc, setDoc] = useState(null);
+  const [flags, setFlags] = useState({});
+  const [tab, setTab] = useState('home');
+  const [openMeeting, setOpenMeeting] = useState('');
+  const [toast, setToast] = useState('');
+  const say = useCallback((m) => { setToast(m); setTimeout(() => setToast(''), 2600); }, []);
+
+  const load = useCallback(async () => {
+    try { const j = await fetch('/api/admin/data').then((r) => r.json()); if (j.error) throw new Error(j.error); setDoc(j.doc); setFlags({ mail: j.mail, ai: j.ai, cron: j.cron }); }
+    catch (e) { say(e.message); }
+  }, [say]);
+  useEffect(() => { load(); }, [load]);
+
+  const ops = useCallback(async (list, msg = '저장했습니다') => {
+    try { const j = await call('/api/admin/data', { ops: Array.isArray(list) ? list : [list] }); setDoc(j.doc); if (msg) say(msg); return true; }
+    catch (e) { say(e.message); return false; }
+  }, [say]);
+  const mail = useCallback(async (kind, meetingId, memberIds) => {
+    try {
+      const r = await call('/api/admin/mail', { kind, meetingId, memberIds });
+      say(`${r.sent}명에게 보냈어요${r.failed?.length ? ` · 실패 ${r.failed.join(', ')}` : ''}${r.skipped?.length ? ` · 이메일 없음 ${r.skipped.length}명` : ''}`);
+      load();
+    } catch (e) { say(e.message); }
+  }, [say, load]);
+
+  if (!doc) return <div className="board" style={{ paddingTop: 40 }}><p className="muted">불러오는 중…</p></div>;
+  const pending = doc.items.filter((i) => i.outcome === 'passed').length;
+  const newProps = doc.proposals.filter((p) => p.status === 'new').length;
+  const goMeeting = (id) => { setOpenMeeting(id); setTab('meetings'); };
+  const T = (id, label, badge) => <button role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}{badge ? <span className="badge">{badge}</span> : null}</button>;
+
+  return (
+    <>
+      <div className="stripe" aria-hidden="true"><i /><i /><i /><i /></div>
+      <header className="site-head">
+        <img src="/brand/yes-mark-ink.png" alt="YES" />
+        <span className="name">{doc.settings.orgName}<span>임원단 관리</span></span>
+        <span className="grow" />
+        <a className="btn small" href="/me">임원 화면</a>
+        <button className="btn small ghost" onClick={async () => { await fetch('/api/auth', { method: 'DELETE', headers: H }); location.href = '/admin/login'; }}>로그아웃</button>
+      </header>
+      <nav className="navbar" role="tablist"><div className="in">
+        {T('home', '한눈에')}{T('meetings', '회의')}{T('tasks', '할 일')}{T('decisions', '결정 기록', pending)}{T('proposals', '안건 제안', newProps)}{T('members', '임원')}{T('settings', '설정')}
+      </div></nav>
+      <main className="board" style={{ paddingTop: 20 }}>
+        {tab === 'home' && <Home doc={doc} flags={flags} goMeeting={goMeeting} setTab={setTab} ops={ops} />}
+        {tab === 'meetings' && <Meetings doc={doc} ops={ops} mail={mail} flags={flags} say={say} openId={openMeeting} setOpenId={setOpenMeeting} />}
+        {tab === 'tasks' && <Tasks doc={doc} ops={ops} />}
+        {tab === 'decisions' && <Decisions doc={doc} ops={ops} goMeeting={goMeeting} />}
+        {tab === 'proposals' && <Proposals doc={doc} ops={ops} />}
+        {tab === 'members' && <Members doc={doc} ops={ops} mail={mail} say={say} />}
+        {tab === 'settings' && <Settings doc={doc} ops={ops} flags={flags} />}
+      </main>
+      <Toast msg={toast} />
+    </>
+  );
+}
+
+/* ================= 한눈에 */
+function Home({ doc, flags, goMeeting, setTab, ops }) {
+  const today = todayStr();
+  const upcoming = doc.meetings.filter((m) => m.status !== 'closed' && m.status !== 'done').sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'));
+  const next = upcoming[0];
+  const voting = doc.items.filter((i) => i.voteOpen && i.outcome === 'open');
+  const passed = doc.items.filter((i) => i.outcome === 'passed');
+  const open = doc.tasks.filter((t) => t.status !== 'done');
+  const late = open.filter((t) => t.due && t.due < today);
+  const blocked = open.filter((t) => t.status === 'blocked');
+  const byUnit = UNITS.map((u) => ({ u, all: doc.tasks.filter((t) => t.unit === u.id) })).filter((x) => x.all.length);
+
+  return (
+    <div style={{ display: 'grid', gap: 18 }}>
+      {(!flags.mail || !flags.cron) && (
+        <p className="notice warn">
+          {!flags.mail && <>메일 설정(GMAIL_USER·GMAIL_APP_PASSWORD)이 없어 아젠다·결과 메일을 보낼 수 없어요. </>}
+          {!flags.cron && <>CRON_SECRET이 없어 아젠다 자동 발송·기한 알림이 꺼져 있어요.</>}
+        </p>
+      )}
+      <div className="cols">
+        <section className="panel ink">
+          <span className="eyebrow">다음 회의</span>
+          {next ? <>
+            <h2 style={{ fontSize: 24, fontWeight: 800 }}>{next.title}</h2>
+            <p className="muted">{meetingWhen(next) || '날짜 미정'}{next.place ? ` · ${next.place}` : ''} · <b>{MEETING_STATUS[next.status]}</b></p>
+            <p className="small">{itemsOf(doc, next.id).length}개 안건 · 결정 {itemsOf(doc, next.id).filter((i) => i.kind === 'decision').length}개 · {itemsOf(doc, next.id).reduce((s, i) => s + (i.minutes || 0), 0)}분</p>
+            <p className="small">{next.agendaSentAt ? <>✔ 아젠다 메일 보냄 ({new Date(next.agendaSentAt).toLocaleDateString('ko-KR')})</> : next.status === 'draft' ? '아직 임원에게 공개 전 (준비 중)' : doc.settings.autoAgenda ? '회의 전날 아침 아젠다가 자동으로 나가요' : '아젠다 메일 아직 안 보냄'}</p>
+            <div className="row"><button className="btn small primary" onClick={() => goMeeting(next.id)}>회의 열기</button></div>
+          </> : <>
+            <p className="muted">예정된 회의가 없어요.</p>
+            <div className="row"><button className="btn small primary" onClick={async () => { const id = uid(); if (await ops({ type: 'upsert', coll: 'meetings', item: { id, title: '임원단 정기회의', time: doc.settings.defaultTime, place: doc.settings.defaultPlace } })) goMeeting(id); }}>+ 새 회의</button></div>
+          </>}
+        </section>
+        <section className="panel">
+          <div className="cols3" style={{ gridTemplateColumns: 'repeat(2, minmax(0,1fr))' }}>
+            <div className="kpi"><b>{voting.length}</b><span>투표 진행 중</span></div>
+            <div className="kpi"><b className={passed.length ? 't-yellow' : ''}>{passed.length}</b><span>가결 · 목회자 승인 대기</span></div>
+            <div className="kpi"><b>{open.length}</b><span>남은 할 일</span></div>
+            <div className="kpi"><b className={late.length ? 't-red' : ''}>{late.length}</b><span>기한 지난 할 일</span></div>
+          </div>
+          {passed.length > 0 && <button className="btn small" onClick={() => setTab('decisions')}>승인할 결정 보기</button>}
+        </section>
+      </div>
+      {(late.length > 0 || blocked.length > 0) && (
+        <section className="panel">
+          <h3>먼저 챙길 일</h3>
+          <div className="list">
+            {[...blocked, ...late.filter((t) => !blocked.includes(t))].slice(0, 8).map((t) => (
+              <div key={t.id} className="row"><Pill tone={t.status === 'blocked' ? 'red' : 'yellow'}>{t.status === 'blocked' ? '도움 필요' : '기한 지남'}</Pill><b className="grow">{t.title}</b><span className="small muted">{unitName(t.unit)}</span>{dueLabel(t.due, t.status)}</div>
+            ))}
+          </div>
+        </section>
+      )}
+      <section className="panel">
+        <h3>국·공동체별 실행 현황</h3>
+        <div className="list">
+          {byUnit.map(({ u, all }) => {
+            const done = all.filter((t) => t.status === 'done').length;
+            return (
+              <div key={u.id} style={{ display: 'grid', gridTemplateColumns: '130px minmax(0,1fr) 70px', gap: 12, alignItems: 'center' }}>
+                <b className="small">{u.name}</b>
+                <div className="vote-bar"><i className="y" style={{ width: `${(done / all.length) * 100}%` }} /></div>
+                <span className="small muted" style={{ textAlign: 'right' }}>{done}/{all.length}</span>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/* ================= 회의 */
+function Meetings({ doc, ops, mail, flags, say, openId, setOpenId }) {
+  const list = [...doc.meetings].sort((a, b) => {
+    const rank = (m) => (m.status === 'closed' ? 1 : 0);
+    return rank(a) - rank(b) || (b.date || '9999').localeCompare(a.date || '9999');
+  });
+  const cur = doc.meetings.find((m) => m.id === openId) || list[0];
+  async function create() {
+    const id = uid();
+    if (await ops({ type: 'upsert', coll: 'meetings', item: { id, title: '임원단 정기회의', time: doc.settings.defaultTime, place: doc.settings.defaultPlace, status: 'draft' } }, '새 회의를 만들었어요')) {
+      // 매뉴얼 3.2 기본 순서
+      await ops([
+        { type: 'upsert', coll: 'items', item: { id: uid(), meetingId: id, order: 0, title: '묵상과 기도', kind: 'report', unit: 'pastor', minutes: 10 } },
+        { type: 'upsert', coll: 'items', item: { id: uid(), meetingId: id, order: 1, title: 'Narrative 보고서 리뷰 (각 국·공동체)', kind: 'report', unit: 'all', minutes: 15 } },
+        { type: 'upsert', coll: 'items', item: { id: uid(), meetingId: id, order: 9, title: '결정 및 액션 플랜 정리 · 클로징 기도', kind: 'report', unit: 'pastor', minutes: 10 } },
+      ], '');
+      setOpenId(id);
+    }
+  }
+  return (
+    <div className="layout2">
+      <aside className="sidebar">
+        <button className="btn small primary" onClick={create}>+ 새 회의</button>
+        {list.map((m) => (
+          <button key={m.id} className="meeting-card" aria-current={cur?.id === m.id} onClick={() => setOpenId(m.id)}>
+            <span className="small muted">{meetingWhen(m) || '날짜 미정'} · {MEETING_STATUS[m.status]}</span>
+            <b>{m.title}</b>
+          </button>
+        ))}
+      </aside>
+      {cur ? <MeetingDetail key={cur.id} doc={doc} m={cur} ops={ops} mail={mail} flags={flags} say={say} onDeleted={() => setOpenId('')} /> : <p className="muted">회의를 만들어 주세요.</p>}
+    </div>
+  );
+}
+
+function MeetingDetail({ doc, m, ops, mail, flags, say, onDeleted }) {
+  const [f, setF] = useState(m);
+  const [importing, setImporting] = useState(false);
+  useEffect(() => setF(m), [m]);
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  const dirty = JSON.stringify(f) !== JSON.stringify(m);
+  const items = itemsOf(doc, m.id);
+  const looseTasks = doc.tasks.filter((t) => t.meetingId === m.id && !t.itemId);
+  const active = doc.members.filter((x) => x.active);
+  const core = active.filter((x) => x.type === 'core');
+  const attendedCore = core.filter((x) => m.attendance.includes(x.id)).length;
+  const quorumNeed = Math.ceil((core.length * 2) / 3);
+  const withEmail = active.filter((x) => x.email).length;
+  const total = items.reduce((s, i) => s + (i.minutes || 0), 0);
+
+  const save = () => ops({ type: 'upsert', coll: 'meetings', item: f });
+  const toggleAtt = (id) => ops({ type: 'upsert', coll: 'meetings', item: { ...m, attendance: m.attendance.includes(id) ? m.attendance.filter((x) => x !== id) : [...m.attendance, id] } }, '');
+  const move = (i, dir) => { const ids = items.map((x) => x.id); const j = i + dir; if (j < 0 || j >= ids.length) return; [ids[i], ids[j]] = [ids[j], ids[i]]; ops({ type: 'reorder', ids }, ''); };
+  const addItem = () => ops({ type: 'upsert', coll: 'items', item: { id: uid(), meetingId: m.id, order: items.length, title: '새 안건', kind: 'discussion', minutes: 10 } }, '안건을 추가했어요');
+
+  return (
+    <div style={{ display: 'grid', gap: 16 }}>
+      <section className="panel ink">
+        <div className="row">
+          <Pill tone={m.status === 'closed' ? 'green' : m.status === 'draft' ? 'muted' : 'blue'}>{MEETING_STATUS[m.status]}</Pill>
+          {m.agendaSentAt && <span className="small muted">아젠다 보냄 {new Date(m.agendaSentAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>}
+          {m.resultSentAt && <span className="small muted">· 결과 보냄 {new Date(m.resultSentAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>}
+          <span className="grow" />
+          {m.notionUrl && <a className="small" href={m.notionUrl} target="_blank" rel="noreferrer">노션 기록 ↗</a>}
+        </div>
+        <label className="field">회의 이름<input value={f.title} onChange={(e) => set('title', e.target.value)} /></label>
+        <div className="grid2">
+          <label className="field">날짜<input type="date" value={f.date} onChange={(e) => set('date', e.target.value)} /></label>
+          <label className="field">시간<input type="time" value={f.time} onChange={(e) => set('time', e.target.value)} /></label>
+          <label className="field">장소<input value={f.place} onChange={(e) => set('place', e.target.value)} placeholder="예: KDC 회의실 / Zoom" /></label>
+          <label className="field">상태<select value={f.status} onChange={(e) => set('status', e.target.value)}>{Object.entries(MEETING_STATUS).map(([k, v]) => <option key={k} value={k}>{v}{k === 'draft' ? ' (임원에게 안 보임)' : ''}</option>)}</select></label>
+        </div>
+        <label className="field">회의 목표<textarea value={f.purpose} onChange={(e) => set('purpose', e.target.value)} style={{ minHeight: 70 }} placeholder="이번 회의에서 무엇을 점검·정렬·결정하는가" /></label>
+        <div className="grid2">
+          <label className="field">묵상 본문 · 기도 인도<input value={f.devotion} onChange={(e) => set('devotion', e.target.value)} placeholder="예: 행 6:1–7 · 친교국장" /></label>
+          <label className="field">노션 기록 주소<input value={f.notionUrl} onChange={(e) => set('notionUrl', e.target.value)} placeholder="https://…" /></label>
+        </div>
+        <div className="row">
+          <button className="btn small primary" disabled={!dirty} onClick={save}>저장</button>
+          {m.status === 'draft' && <button className="btn small" onClick={() => ops({ type: 'upsert', coll: 'meetings', item: { ...f, status: 'planned' } }, '임원에게 공개했어요')}>임원에게 공개 (예정)</button>}
+          <span className="grow" />
+          <button className="btn small ghost danger" onClick={async () => { if (confirm('이 회의와 안건·할 일을 모두 지울까요? 되돌릴 수 없습니다.')) { if (await ops({ type: 'delete', coll: 'meetings', id: m.id }, '지웠습니다')) onDeleted(); } }}>회의 삭제</button>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="row"><h3 className="grow">메일</h3><span className="small muted">이메일 등록 {withEmail}/{active.length}명</span></div>
+        <div className="row">
+          <button className="btn small primary" disabled={!flags.mail || !items.length} onClick={() => { if (dirty) return say('먼저 저장해 주세요'); if (confirm(`${withEmail}명에게 아젠다 메일을 보낼까요?${m.status === 'draft' ? '\n(보내면 임원에게 공개됩니다)' : ''}`)) mail('agenda', m.id); }}>아젠다 메일 보내기</button>
+          <button className="btn small" disabled={!flags.mail} onClick={() => { if (confirm(`${withEmail}명에게 회의 결과(결정·할 일) 메일을 보낼까요?\n사람마다 '내가 맡은 일'이 맨 위에 들어갑니다.`)) mail('result', m.id); }}>결과 메일 보내기</button>
+          {flags.ai && <button className="btn small" onClick={() => setImporting(true)}>회의록 붙여 넣어 정리</button>}
+        </div>
+        <p className="small muted">{doc.settings.autoAgenda ? '‘예정’ 상태인 회의는 회의 전날 아침(또는 당일 아침) 아젠다가 자동으로 나갑니다. 이미 보냈으면 다시 보내지 않아요.' : '아젠다 자동 발송이 꺼져 있어요 (설정).'}</p>
+      </section>
+
+      <section className="panel">
+        <div className="row"><h3 className="grow">출석</h3>
+          <span className={'small ' + (attendedCore >= quorumNeed ? 't-green' : 't-muted')}>Core {attendedCore}/{core.length} 출석 · 정족수(3분의 2) {quorumNeed}명 {attendedCore >= quorumNeed ? '충족' : ''}</span>
+        </div>
+        <div className="row">
+          {active.map((x) => <button key={x.id} className="chip" aria-pressed={m.attendance.includes(x.id)} onClick={() => toggleAtt(x.id)}>{memberLabel(x)}<small>{MEMBER_TYPES[x.type].label}</small></button>)}
+        </div>
+      </section>
+
+      <div className="row"><h3 className="grow" style={{ fontSize: 20, fontWeight: 800 }}>안건 {items.length}개 · {total}분</h3><button className="btn small primary" onClick={addItem}>+ 안건</button></div>
+      {items.map((it, i) => <ItemCard key={it.id} doc={doc} it={it} ops={ops} onUp={() => move(i, -1)} onDown={() => move(i, 1)} first={i === 0} last={i === items.length - 1} />)}
+
+      <section className="panel">
+        <div className="row"><h3 className="grow">안건과 따로 정한 할 일</h3></div>
+        <TaskList doc={doc} tasks={looseTasks} ops={ops} />
+        <AddTask doc={doc} base={{ meetingId: m.id }} ops={ops} />
+      </section>
+
+      <section className="panel">
+        <h3>회의 메모 · 미결 사항</h3>
+        <textarea className="mini-input" style={{ minHeight: 120 }} value={f.notes} onChange={(e) => set('notes', e.target.value)} placeholder="미결 사항, 다음 점검 질문, 회의 중 메모" />
+        <div className="grid2">
+          <label className="field">다음 회의 안내<input value={f.nextNote} onChange={(e) => set('nextNote', e.target.value)} placeholder="예: 12/18(목) 저녁 7:30 · KDC" /></label>
+          <label className="field">기록 담당<input value={f.recorder} onChange={(e) => set('recorder', e.target.value)} /></label>
+        </div>
+        <div className="row"><button className="btn small primary" disabled={!dirty} onClick={save}>저장</button></div>
+      </section>
+      {importing && <ImportModal doc={doc} meeting={m} ops={ops} say={say} onClose={() => setImporting(false)} />}
+    </div>
+  );
+}
+
+function ItemCard({ doc, it, ops, onUp, onDown, first, last }) {
+  const [edit, setEdit] = useState(it.title === '새 안건');
+  const [f, setF] = useState(it);
+  useEffect(() => setF(it), [it]);
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  const t = tally(doc, it);
+  const core = doc.members.filter((m) => m.active && m.type === 'core');
+  const tasks = doc.tasks.filter((x) => x.itemId === it.id);
+  const comments = doc.comments.filter((c) => c.itemId === it.id);
+  const mStatus = doc.meetings.find((x) => x.id === it.meetingId)?.status;
+  const [rec, setRec] = useState(() => ['live', 'done', 'closed'].includes(mStatus) || !!(it.discussion || it.decision || tasks.length || comments.length || it.outcome !== 'open'));
+  const save = async () => { if (await ops({ type: 'upsert', coll: 'items', item: f })) setEdit(false); };
+  const outcome = (o) => ops({ type: 'outcome', itemId: it.id, outcome: o, decision: f.decision }, o === 'approved' ? '최종 승인했어요' : '결과를 기록했어요');
+
+  return (
+    <article className={'agenda-item k-' + it.kind}>
+      <div className="meta">
+        <KindPill kind={it.kind} />{it.unit && <span>{unitName(it.unit)}</span>}{it.presenter && <span>· {it.presenter}</span>}{it.minutes ? <span>· {it.minutes}분</span> : null}
+        <OutcomePill outcome={it.outcome} />
+        <span style={{ flex: 1 }} />
+        <button className="btn small ghost" onClick={onUp} disabled={first} aria-label="위로">↑</button>
+        <button className="btn small ghost" onClick={onDown} disabled={last} aria-label="아래로">↓</button>
+        <button className="btn small" onClick={() => setEdit((x) => !x)}>{edit ? '닫기' : '편집'}</button>
+      </div>
+      {!edit ? <>
+        <h4>{it.title}</h4>
+        {it.narrative && <p className="body">{it.narrative}</p>}
+        {(it.objective || it.keyResults) && <p className="small"><b>목표</b> {it.objective}{it.keyResults && <><br /><b>핵심 결과</b> {it.keyResults}</>}</p>}
+        {it.support && <p className="small"><b>필요한 지원</b> {it.support}</p>}
+        {it.link && <a className="small" href={it.link} target="_blank" rel="noreferrer">참고 자료 ↗</a>}
+      </> : (
+        <div style={{ display: 'grid', gap: 10 }}>
+          <label className="field">안건명<input value={f.title} onChange={(e) => set('title', e.target.value)} /></label>
+          <div className="grid2">
+            <label className="field">유형<select value={f.kind} onChange={(e) => set('kind', e.target.value)}>{Object.entries(ITEM_KINDS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>
+            <label className="field">주관<select value={f.unit} onChange={(e) => set('unit', e.target.value)}><option value="">—</option>{UNITS.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
+            <label className="field">발표·제안자<input value={f.presenter} onChange={(e) => set('presenter', e.target.value)} /></label>
+            <label className="field">시간(분)<input type="number" min="0" max="180" value={f.minutes} onChange={(e) => set('minutes', e.target.value)} /></label>
+          </div>
+          <label className="field">현황과 문제점 (Narrative)<textarea value={f.narrative} onChange={(e) => set('narrative', e.target.value)} /></label>
+          <div className="grid2">
+            <label className="field">목표 (Objective)<input value={f.objective} onChange={(e) => set('objective', e.target.value)} /></label>
+            <label className="field">필요한 지원<input value={f.support} onChange={(e) => set('support', e.target.value)} /></label>
+          </div>
+          <label className="field">핵심 결과 (Key Results)<textarea value={f.keyResults} onChange={(e) => set('keyResults', e.target.value)} style={{ minHeight: 70 }} /></label>
+          <label className="field">참고 자료 링크<input value={f.link} onChange={(e) => set('link', e.target.value)} placeholder="https://… (구글 문서·노션)" /></label>
+          <div className="row"><button className="btn small primary" onClick={save}>저장</button><span className="grow" /><button className="btn small ghost danger" onClick={() => { if (confirm('이 안건을 지울까요?')) ops({ type: 'delete', coll: 'items', id: it.id }, '지웠습니다'); }}>안건 삭제</button></div>
+        </div>
+      )}
+
+      {it.kind === 'decision' && (
+        <div className="panel" style={{ background: 'var(--tint)', borderColor: 'transparent' }}>
+          <div className="row">
+            <b className="grow">투표</b>
+            {it.outcome === 'open' && <label className="check" style={{ fontSize: 14 }}><input type="checkbox" checked={it.voteOpen} onChange={(e) => ops({ type: 'upsert', coll: 'items', item: { ...it, voteOpen: e.target.checked } }, e.target.checked ? '투표를 열었어요' : '투표를 닫았어요')} />임원 앱에서 투표 받기</label>}
+          </div>
+          <VoteBar t={t} />
+          <p className="small">{t.attendedCore != null ? <>출석 Core {t.attendedCore}명 기준 </> : <>투표한 사람 기준 </>}과반 = 찬성 {Math.floor(t.base / 2) + 1}표 이상 → {t.passes ? <b className="t-green">가결 요건 충족</b> : <b className="t-muted">아직 미충족</b>}{t.quorumOk === false && <span className="t-red"> · 정족수 미달</span>}</p>
+          <div className="tscroll"><table className="tbl"><tbody>
+            {core.map((m) => (
+              <tr key={m.id}><td>{memberLabel(m)}</td><td style={{ width: 150 }}>
+                <select className="st-sel" value={it.votes[m.id]?.v || ''} onChange={(e) => ops({ type: 'vote', itemId: it.id, memberId: m.id, v: e.target.value }, '')} aria-label={`${memberLabel(m)} 투표`}>
+                  <option value="">—</option>{Object.entries(VOTES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select></td></tr>
+            ))}
+          </tbody></table></div>
+          {it.recusals.length > 0 && <p className="small muted">회피 사유: {it.recusals.map((r) => r.split(':').slice(1).join(':')).join(' / ')}</p>}
+        </div>
+      )}
+
+{!rec ? (
+        <div className="row"><button className="btn small" onClick={() => setRec(true)}>+ 회의 기록 · 결과 · 할 일</button>{comments.length > 0 && <span className="small muted">의견 {comments.length}</span>}</div>
+      ) : (<>
+      <label className="field">논의 요지<textarea value={f.discussion} onChange={(e) => set('discussion', e.target.value)} style={{ minHeight: 70 }} onBlur={() => f.discussion !== it.discussion && ops({ type: 'upsert', coll: 'items', item: { ...it, discussion: f.discussion } }, '')} /></label>
+      <label className="field">{it.kind === 'decision' ? '결정 내용 (Decision Log에 남음)' : '정리 · 결론'}<textarea value={f.decision} onChange={(e) => set('decision', e.target.value)} style={{ minHeight: 70 }} onBlur={() => f.decision !== it.decision && ops({ type: 'upsert', coll: 'items', item: { ...it, decision: f.decision } }, '')} /></label>
+      <div className="row">
+        <span className="small muted">결과:</span>
+        {it.kind === 'decision' ? <>
+          <button className="btn small" onClick={() => outcome('passed')}>가결</button>
+          <button className="btn small" onClick={() => outcome('rejected')}>부결</button>
+          <button className="btn small" onClick={() => outcome('held')}>보류</button>
+          <button className="btn small primary" onClick={() => outcome('approved')}>목회자 최종 승인</button>
+        </> : <>
+          <button className="btn small" onClick={() => outcome('noted')}>논의 완료</button>
+          <button className="btn small" onClick={() => outcome('held')}>보류</button>
+        </>}
+        {it.outcome !== 'open' && <button className="btn small ghost" onClick={() => outcome('open')}>되돌리기</button>}
+      </div>
+
+      {comments.length > 0 && <div style={{ display: 'grid', gap: 6 }}>{comments.map((c) => <div key={c.id} className="comment"><b>{c.name}</b> <span className="small muted">{new Date(c.at).toLocaleDateString('ko-KR')}</span><br />{c.text} <button className="link small" onClick={() => ops({ type: 'deleteComment', id: c.id }, '')}>지우기</button></div>)}</div>}
+
+      <div style={{ display: 'grid', gap: 6 }}>
+        <b className="small">이 안건의 할 일</b>
+        <TaskList doc={doc} tasks={tasks} ops={ops} />
+        <AddTask doc={doc} base={{ meetingId: it.meetingId, itemId: it.id, unit: it.unit }} ops={ops} />
+      </div>
+      </>)}
+    </article>
+  );
+}
+
+/* ================= 할 일 */
+function TaskList({ doc, tasks, ops, showMeeting }) {
+  const [open, setOpen] = useState(null);
+  if (!tasks.length) return <p className="small muted">아직 없어요.</p>;
+  return (
+    <div className="list">
+      {tasks.map((t) => (
+        <div key={t.id} className={'task' + (t.status === 'done' ? ' done' : '')}>
+          <button className="chk" aria-label={t.status === 'done' ? '완료 취소' : '완료'} onClick={() => ops({ type: 'upsert', coll: 'tasks', item: { ...t, status: t.status === 'done' ? 'todo' : 'done', updatedBy: '담당 목회자', updatedAt: new Date().toISOString() } }, '')}>{t.status === 'done' ? '✓' : ''}</button>
+          <div style={{ display: 'grid', gap: 2 }}>
+            <span className="title">{t.title}</span>
+            <span className="small muted">{unitName(t.unit) || '담당 미정'}{t.assignees.length ? ' · ' + t.assignees.map((id) => memberLabel(doc.members.find((m) => m.id === id))).join(', ') : ''}{t.helpers ? ` · 협력 ${t.helpers}` : ''}{showMeeting && t.meetingId ? ` · ${doc.meetings.find((m) => m.id === t.meetingId)?.title || ''}` : ''}</span>
+            {t.note && <span className="small">💬 {t.note}{t.updatedBy ? <span className="muted"> — {t.updatedBy}</span> : null}</span>}
+          </div>
+          <div style={{ display: 'grid', gap: 4, justifyItems: 'end' }}>
+            <select className="st-sel" value={t.status} onChange={(e) => ops({ type: 'upsert', coll: 'tasks', item: { ...t, status: e.target.value, updatedBy: '담당 목회자', updatedAt: new Date().toISOString() } }, '')} aria-label="상태">
+              {Object.entries(TASK_STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+            {dueLabel(t.due, t.status)}
+            <button className="link small" onClick={() => setOpen(t)}>편집</button>
+          </div>
+        </div>
+      ))}
+      {open && <TaskModal doc={doc} t={open} ops={ops} onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
+
+function AddTask({ doc, base, ops }) {
+  const [title, setTitle] = useState('');
+  const [unit, setUnit] = useState(base.unit || '');
+  const [due, setDue] = useState('');
+  const add = async () => { if (!title.trim()) return; if (await ops({ type: 'upsert', coll: 'tasks', item: { id: uid(), ...base, title, unit, due } }, '할 일을 추가했어요')) { setTitle(''); setDue(''); } };
+  return (
+    <div className="row" style={{ gap: 6 }}>
+      <input className="mini-input" style={{ flex: '2 1 220px', width: 'auto' }} value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add()} placeholder="+ 할 일 (예: 12/20 질문지 1장 만들기)" aria-label="새 할 일" />
+      <select className="mini-input" style={{ flex: '1 1 120px', width: 'auto' }} value={unit} onChange={(e) => setUnit(e.target.value)} aria-label="담당"><option value="">담당</option>{UNITS.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
+      <input className="mini-input" type="date" style={{ flex: '0 1 150px', width: 'auto' }} value={due} onChange={(e) => setDue(e.target.value)} aria-label="기한" />
+      <button className="btn small" onClick={add}>추가</button>
+    </div>
+  );
+}
+
+function TaskModal({ doc, t, ops, onClose }) {
+  const [f, setF] = useState(t);
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  const active = doc.members.filter((m) => m.active);
+  return (
+    <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="할 일 편집">
+        <label className="field">할 일<input value={f.title} onChange={(e) => set('title', e.target.value)} /></label>
+        <div className="grid2">
+          <label className="field">담당 국·공동체<select value={f.unit} onChange={(e) => set('unit', e.target.value)}><option value="">—</option>{UNITS.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
+          <label className="field">기한<input type="date" value={f.due} onChange={(e) => set('due', e.target.value)} /></label>
+          <label className="field">상태<select value={f.status} onChange={(e) => set('status', e.target.value)}>{Object.entries(TASK_STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>
+          <label className="field">협력<input value={f.helpers} onChange={(e) => set('helpers', e.target.value)} placeholder="예: 행정 · 디자인" /></label>
+        </div>
+        <fieldset style={{ border: 0, padding: 0, margin: 0, display: 'grid', gap: 6 }}>
+          <legend className="small" style={{ fontWeight: 700, marginBottom: 6 }}>맡은 사람 (선택 — 비우면 담당 국·공동체 전원에게 보여요)</legend>
+          <div className="row">{active.map((m) => <button key={m.id} type="button" className="chip" aria-pressed={f.assignees.includes(m.id)} onClick={() => set('assignees', f.assignees.includes(m.id) ? f.assignees.filter((x) => x !== m.id) : [...f.assignees, m.id])}>{memberLabel(m)}</button>)}</div>
+        </fieldset>
+        <label className="field">메모<textarea value={f.note} onChange={(e) => set('note', e.target.value)} style={{ minHeight: 70 }} /></label>
+        <div className="row">
+          <button className="btn small primary" onClick={async () => { if (await ops({ type: 'upsert', coll: 'tasks', item: f })) onClose(); }}>저장</button>
+          <button className="btn small" onClick={onClose}>닫기</button>
+          <span className="grow" />
+          <button className="btn small ghost danger" onClick={async () => { if (confirm('이 할 일을 지울까요?') && await ops({ type: 'delete', coll: 'tasks', id: t.id }, '지웠습니다')) onClose(); }}>삭제</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Tasks({ doc, ops }) {
+  const [st, setSt] = useState('open');
+  const [unit, setUnit] = useState('');
+  const today = todayStr();
+  const list = doc.tasks.filter((t) => (st === 'all' || (st === 'open' ? t.status !== 'done' : st === 'late' ? t.status !== 'done' && t.due && t.due < today : t.status === st)) && (!unit || t.unit === unit))
+    .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+  const groups = UNITS.map((u) => ({ u, list: list.filter((t) => t.unit === u.id) })).concat([{ u: { id: '', name: '담당 미정' }, list: list.filter((t) => !t.unit) }]).filter((g) => g.list.length);
+  return (
+    <div style={{ display: 'grid', gap: 16 }}>
+      <div className="row">
+        <select className="st-sel" value={st} onChange={(e) => setSt(e.target.value)} aria-label="상태"><option value="open">남은 일</option><option value="late">기한 지남</option>{Object.entries(TASK_STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}<option value="all">전체</option></select>
+        <select className="st-sel" value={unit} onChange={(e) => setUnit(e.target.value)} aria-label="담당"><option value="">모든 국·공동체</option>{UNITS.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
+        <span className="grow" /><span className="small muted">{list.length}개</span>
+      </div>
+      <section className="panel"><h3>새 할 일</h3><AddTask doc={doc} base={{}} ops={ops} /></section>
+      {groups.map(({ u, list: l }) => (
+        <section key={u.id || 'none'} className="panel unit-group"><h3>{u.name} <span className="small muted">{l.length}</span></h3><TaskList doc={doc} tasks={l} ops={ops} showMeeting /></section>
+      ))}
+      {!groups.length && <p className="muted">해당하는 할 일이 없어요.</p>}
+    </div>
+  );
+}
+
+/* ================= 결정 기록 (Decision Log) */
+function Decisions({ doc, ops, goMeeting }) {
+  const [q, setQ] = useState('');
+  const [f, setF] = useState('all');
+  const mt = (id) => doc.meetings.find((m) => m.id === id);
+  const list = doc.items.filter((i) => i.outcome !== 'open' && (i.decision || i.kind === 'decision'))
+    .filter((i) => f === 'all' || i.outcome === f)
+    .filter((i) => !q.trim() || [i.title, i.decision, i.discussion].join(' ').toLowerCase().includes(q.trim().toLowerCase()))
+    .sort((a, b) => (mt(b.meetingId)?.date || '').localeCompare(mt(a.meetingId)?.date || ''));
+  return (
+    <div style={{ display: 'grid', gap: 14 }}>
+      <p className="notice">내규 3장 3절: 임원단의 가결은 권고적이며, <b>담당 목회자의 최종 승인</b>으로 효력이 생깁니다. 모든 결정은 이 기록(Decision Log)으로 남깁니다.</p>
+      <div className="row">
+        <input className="mini-input" style={{ maxWidth: 280 }} value={q} onChange={(e) => setQ(e.target.value)} placeholder="결정 찾기" aria-label="찾기" />
+        <select className="st-sel" value={f} onChange={(e) => setF(e.target.value)} aria-label="결과"><option value="all">모든 결과</option>{Object.entries(OUTCOMES).filter(([k]) => k !== 'open').map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select>
+      </div>
+      {list.map((i) => {
+        const m = mt(i.meetingId); const t = tally(doc, i);
+        return (
+          <article key={i.id} className={'agenda-item k-' + i.kind}>
+            <div className="meta"><OutcomePill outcome={i.outcome} /><span>{fmtDate(m?.date) || ''} · {m?.title}</span>{i.unit && <span>· {unitName(i.unit)}</span>}<span style={{ flex: 1 }} /><button className="link small" onClick={() => goMeeting(i.meetingId)}>회의 열기</button></div>
+            <h4>{i.title}</h4>
+            {i.decision && <div className="decision-box">{i.decision}</div>}
+            {i.kind === 'decision' && t.voters > 0 && <span className="small muted">찬성 {t.yes} · 반대 {t.no} · 기권 {t.abstain}{t.recuse ? ` · 회피 ${t.recuse}` : ''}</span>}
+            {i.outcome === 'passed' && <div className="row"><button className="btn small primary" onClick={() => ops({ type: 'outcome', itemId: i.id, outcome: 'approved' }, '최종 승인했어요')}>목회자 최종 승인</button><button className="btn small" onClick={() => ops({ type: 'outcome', itemId: i.id, outcome: 'held' }, '보류했어요')}>보류</button></div>}
+            {i.approvedAt && <span className="small t-green">✔ {new Date(i.approvedAt).toLocaleDateString('ko-KR')} 승인</span>}
+          </article>
+        );
+      })}
+      {!list.length && <p className="muted">해당하는 결정이 없어요.</p>}
+    </div>
+  );
+}
+
+/* ================= 안건 제안함 */
+function Proposals({ doc, ops }) {
+  const upcoming = doc.meetings.filter((m) => m.status !== 'closed');
+  const [pick, setPick] = useState({});
+  const list = [...doc.proposals].sort((a, b) => (a.status === 'new' ? -1 : 1) - (b.status === 'new' ? -1 : 1) || b.createdAt.localeCompare(a.createdAt));
+  return (
+    <div style={{ display: 'grid', gap: 14 }}>
+      <p className="notice">임원들이 앱에서 낸 안건 제출 양식(매뉴얼 4장)입니다. 회의에 넣으면 그 회의의 안건이 되고, 아젠다 메일에 함께 나갑니다.</p>
+      {list.map((p) => (
+        <article key={p.id} className={'agenda-item k-' + p.kind}>
+          <div className="meta"><KindPill kind={p.kind} /><span>{p.byName} · {unitName(p.unit)}</span><span>· {new Date(p.createdAt).toLocaleDateString('ko-KR')}</span>{p.status !== 'new' && <Pill tone={p.status === 'added' ? 'green' : 'muted'}>{p.status === 'added' ? '회의에 넣음' : '보류'}</Pill>}</div>
+          <h4>{p.title}</h4>
+          <p className="body">{p.narrative}</p>
+          {p.objective && <p className="small"><b>목표</b> {p.objective}</p>}
+          {p.keyResults && <p className="small"><b>핵심 결과</b> {p.keyResults}</p>}
+          {p.support && <p className="small"><b>필요한 지원</b> {p.support}</p>}
+          {p.link && <a className="small" href={p.link} target="_blank" rel="noreferrer">자료 ↗</a>}
+          {p.status === 'new' && (
+            <div className="row">
+              <select className="st-sel" value={pick[p.id] || upcoming[0]?.id || ''} onChange={(e) => setPick((x) => ({ ...x, [p.id]: e.target.value }))} aria-label="회의 고르기">
+                {upcoming.map((m) => <option key={m.id} value={m.id}>{meetingWhen(m) || '날짜 미정'} {m.title}</option>)}
+              </select>
+              <button className="btn small primary" disabled={!upcoming.length} onClick={() => ops({ type: 'proposalToMeeting', id: p.id, meetingId: pick[p.id] || upcoming[0]?.id }, '회의 안건에 넣었어요')}>회의에 넣기</button>
+              <button className="btn small" onClick={() => ops({ type: 'upsert', coll: 'proposals', item: { ...p, status: 'declined' } }, '보류했어요')}>보류</button>
+            </div>
+          )}
+        </article>
+      ))}
+      {!list.length && <p className="muted">아직 들어온 제안이 없어요.</p>}
+    </div>
+  );
+}
+
+/* ================= 임원 */
+function Members({ doc, ops, mail, say }) {
+  const [edit, setEdit] = useState(null);
+  const [linkShown, setLinkShown] = useState(null);
+  const getLink = async (m, reset) => {
+    if (reset && !confirm(`${memberLabel(m)}님의 개인 링크를 새로 만들까요? 예전 링크는 바로 막힙니다.`)) return;
+    try { const r = await call('/api/admin/link', { memberId: m.id, reset }); setLinkShown({ m, link: r.link }); } catch (e) { say(e.message); }
+  };
+  const groups = Object.keys(MEMBER_TYPES).map((k) => ({ k, list: doc.members.filter((m) => m.type === k) }));
+  const withEmail = doc.members.filter((m) => m.active && m.email).length;
+  return (
+    <div style={{ display: 'grid', gap: 16 }}>
+      <p className="notice">내규 3장 3절 — <b>Core</b>: 담당 목회자(의장), 4국장, 공동체장 (심의·결정) · <b>Partner</b>: 찬양팀장, 행정간사, 디자이너, 전도사 등 (자문·발언) · <b>Advisory</b>: 지원팀 (자문, 의결권 없음). 노션에 이름이 없어서 이름·이메일은 비워 두었어요.</p>
+      <div className="row">
+        <button className="btn small primary" onClick={() => setEdit({ id: uid(), name: '', title: '', unit: 'all', type: 'core', email: '', active: true, _new: true })}>+ 임원 추가</button>
+        <button className="btn small" disabled={!withEmail} onClick={() => { if (confirm(`이메일이 있는 ${withEmail}명에게 개인 링크 메일을 보낼까요?`)) mail('link'); }}>모두에게 개인 링크 메일</button>
+      </div>
+      {groups.map(({ k, list }) => list.length > 0 && (
+        <section key={k} className="panel">
+          <h3>{MEMBER_TYPES[k].label} <span className="small muted">— {MEMBER_TYPES[k].desc}</span></h3>
+          <div className="tscroll"><table className="tbl" style={{ minWidth: 640 }}>
+            <thead><tr><th>이름 · 직분</th><th>국·공동체</th><th>이메일</th><th>개인 링크</th><th /></tr></thead>
+            <tbody>{list.map((m) => (
+              <tr key={m.id} style={{ opacity: m.active ? 1 : 0.5 }}>
+                <td><b>{m.name || <span className="muted">(이름 없음)</span>}</b> <span className="small muted">{m.title}</span>{!m.active && <span className="small t-red"> · 쉬는 중</span>}</td>
+                <td className="small">{unitName(m.unit)}</td>
+                <td className="small">{m.email || <span className="t-red">없음</span>}</td>
+                <td><div className="row" style={{ gap: 6 }}>
+                  <button className="link small" onClick={() => getLink(m, false)}>링크 보기</button>
+                  {m.email && <button className="link small" onClick={() => mail('link', '', [m.id])}>메일로 보내기</button>}
+                  {m.hasLink && <button className="link small" onClick={() => getLink(m, true)}>새로 만들기</button>}
+                </div></td>
+                <td><button className="btn small" onClick={() => setEdit(m)}>편집</button></td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        </section>
+      ))}
+      {edit && <MemberModal m={edit} ops={ops} onClose={() => setEdit(null)} />}
+      {linkShown && (
+        <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setLinkShown(null)}>
+          <div className="modal" role="dialog" aria-modal="true">
+            <h3>{memberLabel(linkShown.m)} 개인 링크</h3>
+            <p className="small muted">이 링크를 누르면 비밀번호 없이 임원 화면이 열려요. 본인에게만 보내 주세요.</p>
+            <input className="mini-input mono" readOnly value={linkShown.link} onFocus={(e) => e.target.select()} />
+            <div className="row"><button className="btn small primary" onClick={async () => { try { await navigator.clipboard.writeText(linkShown.link); say('복사했어요'); } catch { say('글 상자를 눌러 복사해 주세요'); } }}>복사</button><button className="btn small" onClick={() => setLinkShown(null)}>닫기</button></div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MemberModal({ m, ops, onClose }) {
+  const [f, setF] = useState(m);
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  return (
+    <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="임원 편집">
+        <div className="grid2">
+          <label className="field">이름<input value={f.name} onChange={(e) => set('name', e.target.value)} /></label>
+          <label className="field">직분<input value={f.title} onChange={(e) => set('title', e.target.value)} placeholder="예: 예배국장" /></label>
+          <label className="field">국·공동체<select value={f.unit} onChange={(e) => set('unit', e.target.value)}>{UNITS.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
+          <label className="field">구분<select value={f.type} onChange={(e) => set('type', e.target.value)}>{Object.entries(MEMBER_TYPES).map(([k, v]) => <option key={k} value={k}>{v.label} — {v.desc}</option>)}</select></label>
+          <label className="field">이메일<input type="email" value={f.email} onChange={(e) => set('email', e.target.value)} /></label>
+          <label className="field">연락처<input value={f.phone || ''} onChange={(e) => set('phone', e.target.value)} /></label>
+        </div>
+        <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => set('active', e.target.checked)} />지금 섬기는 중 (끄면 메일·투표·출석에서 빠져요)</label>
+        <div className="row">
+          <button className="btn small primary" onClick={async () => { const { _new, hasLink, ...item } = f; if (await ops({ type: 'upsert', coll: 'members', item })) onClose(); }}>저장</button>
+          <button className="btn small" onClick={onClose}>닫기</button>
+          <span className="grow" />
+          {!m._new && !m.isPastor && <button className="btn small ghost danger" onClick={async () => { if (confirm('명단에서 지울까요? 보통은 ‘섬기는 중’을 끄는 것을 권해요.') && await ops({ type: 'delete', coll: 'members', id: m.id }, '지웠습니다')) onClose(); }}>삭제</button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ================= 설정 */
+function Settings({ doc, ops, flags }) {
+  const [f, setF] = useState(doc.settings);
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  return (
+    <div style={{ display: 'grid', gap: 16, maxWidth: 720 }}>
+      <section className="panel">
+        <h3>기본</h3>
+        <div className="grid2">
+          <label className="field">이름<input value={f.orgName} onChange={(e) => set('orgName', e.target.value)} /></label>
+          <label className="field">담당 목회자<input value={f.pastorName} onChange={(e) => set('pastorName', e.target.value)} /></label>
+          <label className="field">기본 장소<input value={f.defaultPlace} onChange={(e) => set('defaultPlace', e.target.value)} /></label>
+          <label className="field">기본 시간<input type="time" value={f.defaultTime} onChange={(e) => set('defaultTime', e.target.value)} /></label>
+        </div>
+        <label className="field">답장 받을 주소 (선택)<input type="email" value={f.replyTo} onChange={(e) => set('replyTo', e.target.value)} placeholder="임원이 메일에 답장하면 이 주소로" /></label>
+        <label className="check"><input type="checkbox" checked={f.autoAgenda} onChange={(e) => set('autoAgenda', e.target.checked)} />회의 전날 아침 아젠다 메일 자동 발송 (‘예정’ 상태 회의만)</label>
+        <label className="check"><input type="checkbox" checked={f.dueReminders} onChange={(e) => set('dueReminders', e.target.checked)} />할 일 기한 하루 전 담당자에게 알림 메일</label>
+        <div className="row"><button className="btn small primary" onClick={() => ops({ type: 'settings', value: f })}>저장</button></div>
+      </section>
+      <section className="panel">
+        <h3>연결 상태</h3>
+        <p className="small">메일 (Gmail): {flags.mail ? <b className="t-green">연결됨</b> : <b className="t-red">없음 — GMAIL_USER, GMAIL_APP_PASSWORD</b>}</p>
+        <p className="small">자동 발송 (Vercel Cron): {flags.cron ? <b className="t-green">켜짐</b> : <b className="t-red">없음 — CRON_SECRET</b>}</p>
+        <p className="small">회의록 자동 정리 (Claude): {flags.ai ? <b className="t-green">켜짐</b> : <b className="t-muted">없음 — ANTHROPIC_API_KEY (선택)</b>}</p>
+      </section>
+      <section className="panel">
+        <h3>최근 보낸 메일</h3>
+        <div className="list">{[...doc.mailLog].reverse().slice(0, 15).map((l, k) => (
+          <div key={k} className="small">{new Date(l.at).toLocaleString('ko-KR')} · {{ agenda: '아젠다', result: '회의 결과', link: '개인 링크' }[l.kind] || l.kind} · {l.sent}명{l.failed ? ` · 실패 ${l.failed}` : ''}{l.auto ? ' · 자동' : ''}</div>
+        ))}{!doc.mailLog.length && <p className="small muted">아직 없어요.</p>}</div>
+      </section>
+    </div>
+  );
+}
+
+/* ================= 회의록 붙여 넣어 정리 (Claude) */
+function ImportModal({ doc, meeting, ops, say, onClose }) {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState(null);
+  const [pickI, setPickI] = useState({});
+  const [pickT, setPickT] = useState({});
+  async function read() {
+    setBusy(true);
+    try { const r = await call('/api/admin/import', { text }); setRes(r); setPickI(Object.fromEntries(r.items.map((_, k) => [k, true]))); setPickT(Object.fromEntries(r.tasks.map((_, k) => [k, true]))); }
+    catch (e) { say(e.message); } finally { setBusy(false); }
+  }
+  async function add() {
+    const base = itemsOf(doc, meeting.id).length;
+    const idByTitle = {};
+    const list = [];
+    res.items.forEach((i, k) => { if (!pickI[k]) return; const id = uid(); idByTitle[i.title] = id; list.push({ type: 'upsert', coll: 'items', item: { id, meetingId: meeting.id, order: base + k, title: i.title, kind: i.kind, unit: i.unit === 'all' ? '' : i.unit, outcome: i.outcome, decision: i.decision, discussion: i.discussion } }); });
+    res.tasks.forEach((t, k) => { if (!pickT[k]) return; list.push({ type: 'upsert', coll: 'tasks', item: { id: uid(), meetingId: meeting.id, itemId: idByTitle[t.itemTitle] || '', title: t.title, unit: t.unit, helpers: t.helpers, due: t.due } }); });
+    if (res.openQuestions) list.push({ type: 'upsert', coll: 'meetings', item: { ...meeting, notes: [meeting.notes, res.openQuestions].filter(Boolean).join('\n\n') } });
+    if (await ops(list, '회의에 넣었어요')) onClose();
+  }
+  return (
+    <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="회의록 정리" style={{ maxWidth: 780 }}>
+        <h3>회의록 붙여 넣어 정리</h3>
+        {!res ? <>
+          <p className="small muted">노션·구글 문서의 회의록을 통째로 붙여 넣으면, 안건별 결과(결정·보류·논의)와 국별 할 일을 뽑아 줍니다. 적혀 있지 않은 담당·기한은 지어내지 않고 비워 둬요.</p>
+          <textarea className="mini-input" style={{ minHeight: 260 }} value={text} onChange={(e) => setText(e.target.value)} placeholder="회의록 붙여 넣기" />
+          <div className="row"><button className="btn small primary" disabled={busy || text.trim().length < 30} onClick={read}>{busy ? '읽는 중… (30초쯤)' : '정리하기'}</button><button className="btn small" onClick={onClose}>닫기</button></div>
+        </> : <>
+          <b>안건 {res.items.length}개</b>
+          {res.items.map((i, k) => (
+            <label key={k} className="check" style={{ alignItems: 'flex-start' }}><input type="checkbox" checked={!!pickI[k]} onChange={(e) => setPickI((x) => ({ ...x, [k]: e.target.checked }))} />
+              <span><KindPill kind={i.kind} /> <OutcomePill outcome={i.outcome} /> <b>{i.title}</b> <span className="small muted">{unitName(i.unit)}</span>{i.decision && <><br /><span className="small">{i.decision}</span></>}</span></label>
+          ))}
+          <b>할 일 {res.tasks.length}개</b>
+          {res.tasks.map((t, k) => (
+            <label key={k} className="check"><input type="checkbox" checked={!!pickT[k]} onChange={(e) => setPickT((x) => ({ ...x, [k]: e.target.checked }))} /><span>{t.title} <span className="small muted">— {unitName(t.unit)}{t.due ? ` · ${fmtDate(t.due)}` : ''}</span></span></label>
+          ))}
+          {res.openQuestions && <p className="small"><b>미결</b> {res.openQuestions}</p>}
+          <div className="row"><button className="btn small primary" onClick={add}>골라서 이 회의에 넣기</button><button className="btn small" onClick={() => setRes(null)}>다시</button></div>
+        </>}
+      </div>
+    </div>
+  );
+}

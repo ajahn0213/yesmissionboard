@@ -1,0 +1,69 @@
+// 메일 보내기 묶음 — 개인 링크 만들기 + 사람마다 보내기 + 기록 (서버 전용)
+import { updateDoc, getDoc } from './store';
+import { randomToken, sha, encrypt, decrypt } from './secure';
+import { agendaMail, resultMail, linkMail, reminderMail, sendMail, mailReady } from './mail';
+import { isMine } from './model';
+
+const okEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e || '');
+export const memberToken = (m) => (m.linkEnc ? decrypt(m.linkEnc) : null);
+
+// 링크가 없는 사람에게 개인 링크를 만들어 둠
+export async function ensureLinks(ids, reset = false) {
+  return updateDoc((d) => {
+    for (const m of d.members) {
+      if (!ids.includes(m.id)) continue;
+      if (m.linkHash && !reset) continue;
+      const t = randomToken(18);
+      m.linkHash = sha('in:' + t); m.linkEnc = encrypt(t);
+      if (reset) m.tokenVer = (m.tokenVer || 1) + 1;
+    }
+    return d;
+  });
+}
+export const linkOf = (m, appUrl) => `${appUrl}/in/${memberToken(m)}`;
+
+// kind: agenda | result | link
+export async function deliver({ kind, meetingId, memberIds, appUrl, auto = false }) {
+  if (!mailReady()) throw new Error('메일 설정(GMAIL_USER·GMAIL_APP_PASSWORD)이 없어 보낼 수 없습니다.');
+  let d = await getDoc();
+  const meeting = meetingId ? d.meetings.find((m) => m.id === meetingId) : null;
+  if (kind !== 'link' && !meeting) throw new Error('회의를 찾을 수 없습니다.');
+  const targets = d.members.filter((m) => m.active && okEmail(m.email) && (!memberIds?.length || memberIds.includes(m.id)));
+  if (!targets.length) throw new Error('이메일이 등록된 임원이 없습니다. [임원] 탭에서 이메일을 넣어 주세요.');
+  d = await ensureLinks(targets.map((m) => m.id));
+  const sent = [], failed = [];
+  for (const t0 of targets) {
+    const m = d.members.find((x) => x.id === t0.id);
+    const link = linkOf(m, appUrl);
+    const mail = kind === 'agenda' ? agendaMail(d, meeting, m, link) : kind === 'result' ? resultMail(d, meeting, m, link) : linkMail(d, m, link);
+    try { await sendMail({ to: m.email, ...mail, replyTo: d.settings.replyTo }); sent.push(m.id); }
+    catch (e) { failed.push(m.name || m.title); console.error('[mail]', e.message); }
+  }
+  const skipped = d.members.filter((m) => m.active && !okEmail(m.email) && (!memberIds?.length || memberIds.includes(m.id))).map((m) => m.name || m.title);
+  await updateDoc((x) => {
+    const mt = meetingId && x.meetings.find((m) => m.id === meetingId);
+    if (mt && sent.length && kind === 'agenda') { mt.agendaSentAt = new Date().toISOString(); if (mt.status === 'draft') mt.status = 'planned'; }
+    if (mt && sent.length && kind === 'result') { mt.resultSentAt = new Date().toISOString(); if (mt.status !== 'closed') mt.status = 'closed'; }
+    x.mailLog.push({ at: new Date().toISOString(), kind, meetingId: meetingId || '', sent: sent.length, failed: failed.length, auto });
+    return x;
+  });
+  return { sent: sent.length, failed, skipped };
+}
+
+// 기한 하루 전 알림 (자동)
+export async function sendDueReminders(appUrl, tomorrow) {
+  const d0 = await getDoc();
+  const due = d0.tasks.filter((t) => t.due === tomorrow && t.status !== 'done' && t.remindedFor !== tomorrow);
+  if (!due.length || !mailReady()) return 0;
+  const people = d0.members.filter((m) => m.active && okEmail(m.email) && due.some((t) => isMine(t, m) && t.unit !== 'all'));
+  if (!people.length) return 0;
+  const d = await ensureLinks(people.map((m) => m.id));
+  let n = 0;
+  for (const p of people) {
+    const m = d.members.find((x) => x.id === p.id);
+    const mine = due.filter((t) => isMine(t, m) && t.unit !== 'all');
+    try { await sendMail({ to: m.email, ...reminderMail(d, m, mine, linkOf(m, appUrl) + '#tasks') }); n++; } catch (e) { console.error('[remind]', e.message); }
+  }
+  await updateDoc((x) => { x.tasks.forEach((t) => { if (due.some((u) => u.id === t.id)) t.remindedFor = tomorrow; }); return x; });
+  return n;
+}
