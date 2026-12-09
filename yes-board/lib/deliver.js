@@ -3,6 +3,7 @@ import { updateDoc, getDoc } from './store';
 import { randomToken, sha, encrypt, decrypt } from './secure';
 import { agendaMail, resultMail, linkMail, reminderMail, sendMail, mailReady } from './mail';
 import { isMine } from './model';
+import { applyAdminOp } from './ops';
 
 const okEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e || '');
 export const memberToken = (m) => (m.linkEnc ? decrypt(m.linkEnc) : null);
@@ -26,6 +27,10 @@ export const linkOf = (m, appUrl) => `${appUrl}/in/${memberToken(m)}`;
 export async function deliver({ kind, meetingId, memberIds, appUrl, auto = false }) {
   if (!mailReady()) throw new Error('메일 설정(GMAIL_USER·GMAIL_APP_PASSWORD)이 없어 보낼 수 없습니다.');
   let d = await getDoc();
+  // 아젠다를 보낼 때, 지난 회의에서 결정되지 않은 안건을 이 회의로 먼저 올림
+  if (kind === 'agenda' && meetingId && d.meetings.some((m) => m.id === meetingId)) {
+    d = await updateDoc((x) => { applyAdminOp(x, { type: 'carryOver', meetingId }); return x; });
+  }
   const meeting = meetingId ? d.meetings.find((m) => m.id === meetingId) : null;
   if (kind !== 'link' && !meeting) throw new Error('회의를 찾을 수 없습니다.');
   const targets = d.members.filter((m) => m.active && okEmail(m.email) && (!memberIds?.length || memberIds.includes(m.id)));

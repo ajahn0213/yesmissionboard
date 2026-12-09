@@ -1,7 +1,8 @@
 'use client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { UNITS, ITEM_KINDS, TASK_STATUS, VOTES, MEMBER_TYPES, unitName, meetingWhen, isMine, fmtDate, MEETING_STATUS } from '@/lib/model';
-import { Pill, KindPill, OutcomePill, VoteBar, dueLabel, Toast, todayStr } from './ui';
+import { UNITS, ITEM_KINDS, TASK_STATUS, VOTES, MEMBER_TYPES, MEMBER_OUTCOMES, unitName, meetingWhen, isMine, fmtDate, MEETING_STATUS } from '@/lib/model';
+import { Pill, KindPill, dueLabel, Toast, todayStr } from './ui';
+const OutcomePill = ({ outcome }) => (outcome && outcome !== 'open' ? <Pill tone={MEMBER_OUTCOMES[outcome].tone}>{MEMBER_OUTCOMES[outcome].label}</Pill> : null);
 
 const H = { 'content-type': 'application/json', 'x-yes-board': '1' };
 
@@ -21,7 +22,10 @@ export default function Me() {
   }, []);
 
   const act = useCallback(async (body, msg = '저장했어요') => {
-    const r = await fetch('/api/me', { method: 'POST', headers: H, body: JSON.stringify(body) });
+    const opts = { method: 'POST', headers: H, body: JSON.stringify(body) };
+    let r;
+    try { r = await fetch('/api/me', opts); }
+    catch { await new Promise((ok) => setTimeout(ok, 900)); try { r = await fetch('/api/me', opts); } catch { say('서버에 연결하지 못했어요. 새로고침한 뒤 다시 해 주세요.'); return false; } }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { say(j.error || '저장하지 못했어요'); return false; }
     setV(j); if (msg) say(msg); return true;
@@ -119,16 +123,17 @@ function ItemView({ v, i, n, act }) {
   }
   return (
     <article className={'agenda-item k-' + i.kind}>
-      <div className="meta"><b>{n}</b><KindPill kind={i.kind} />{i.unit && <span>{unitName(i.unit)}</span>}{i.presenter && <span>· {i.presenter}</span>}{i.minutes ? <span>· {i.minutes}분</span> : null}<OutcomePill outcome={i.outcome} /></div>
+      <div className="meta"><b>{n}</b><KindPill kind={i.kind} />{i.unit && <span>{unitName(i.unit)}</span>}{i.presenter && <span>· {i.presenter}</span>}{i.minutes ? <span>· {i.minutes}분</span> : null}<OutcomePill outcome={i.outcome} />{i.carryCount > 0 && <Pill tone="yellow">↻ 지난 회의에서 넘어옴</Pill>}</div>
       <h4>{i.title}</h4>
       {i.narrative && <p className="body">{i.narrative}</p>}
+      {i.history && <p className="small" style={{ whiteSpace: 'pre-wrap', background: 'var(--tint)', padding: '8px 10px' }}><b>지난 논의</b>{'\n'}{i.history}</p>}
       {(i.objective || i.keyResults) && <p className="small"><b>목표</b> {i.objective}{i.keyResults && <><br /><b>핵심 결과</b> {i.keyResults}</>}</p>}
       {i.support && <p className="small"><b>필요한 지원</b> {i.support}</p>}
       {i.link && <a className="small" href={i.link} target="_blank" rel="noreferrer">참고 자료 ↗</a>}
       {i.discussion && i.outcome !== 'open' && <p className="small muted" style={{ whiteSpace: 'pre-wrap' }}>{i.discussion}</p>}
       {i.decision && i.outcome !== 'open' && <div className="decision-box">{i.decision}</div>}
 
-      {i.kind === 'decision' && (i.voteOpen || i.tally.voters > 0) && <VoteBar t={i.tally} />}
+      {i.kind === 'decision' && i.voteOpen && i.outcome === 'open' && <span className="small muted">투표 진행 중 · 결과(승인·보류·반대)는 결정된 뒤 알려 드려요.</span>}
       {canVote && (
         <div style={{ display: 'grid', gap: 8 }}>
           <span className="small"><b>내 투표</b> {i.myVote ? <span className="t-green">— {VOTES[i.myVote]}</span> : <span className="t-red">— 아직 안 함</span>}</span>
@@ -217,7 +222,7 @@ function DecisionLog({ v }) {
     .sort((a, b) => (mt(b.meetingId)?.date || '').localeCompare(mt(a.meetingId)?.date || ''));
   return (
     <div style={{ display: 'grid', gap: 12 }}>
-      <p className="notice">모든 결정은 문서로 남겨 공동체와 나눕니다 (매뉴얼 5장). ‘가결 · 승인 대기’는 담당 목회자의 최종 승인 전이에요.</p>
+      <p className="notice">모든 결정은 문서로 남겨 공동체와 나눕니다 (매뉴얼 5장). ‘가결 · 목회자 승인 대기’는 담당 목회자의 최종 승인 전이에요.</p>
       <input className="mini-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="결정 찾기" aria-label="찾기" />
       {list.map((i) => (
         <article key={i.id} className={'agenda-item k-' + i.kind}>

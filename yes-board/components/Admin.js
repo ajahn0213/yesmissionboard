@@ -2,13 +2,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   UNITS, MEMBER_TYPES, ITEM_KINDS, MEETING_STATUS, OUTCOMES, TASK_STATUS, VOTES,
-  uid, tally, unitName, memberLabel, meetingWhen, itemsOf, fmtDate,
+  uid, tally, unitName, memberLabel, meetingWhen, itemsOf, fmtDate, unresolvedFor,
 } from '@/lib/model';
 import { Pill, KindPill, OutcomePill, VoteBar, dueLabel, Toast, todayStr } from './ui';
 
 const H = { 'content-type': 'application/json', 'x-yes-board': '1' };
 async function call(url, body, method = 'POST') {
-  const r = await fetch(url, { method, headers: H, body: body ? JSON.stringify(body) : undefined });
+  const opts = { method, headers: H, body: body ? JSON.stringify(body) : undefined };
+  let r;
+  // 잠깐 연결이 끊긴 경우 한 번 더 시도
+  try { r = await fetch(url, opts); }
+  catch { await new Promise((ok) => setTimeout(ok, 900)); try { r = await fetch(url, opts); } catch { throw new Error('서버에 연결하지 못했어요. 주소창 주소를 확인하고 새로고침(F5)한 뒤 다시 해 주세요.'); } }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401) { location.href = '/admin/login'; throw new Error('로그인이 필요합니다.'); }
   if (!r.ok) throw new Error(j.error || '처리하지 못했습니다.');
@@ -162,6 +166,7 @@ function Meetings({ doc, ops, mail, flags, say, openId, setOpenId }) {
         { type: 'upsert', coll: 'items', item: { id: uid(), meetingId: id, order: 0, title: '묵상과 기도', kind: 'report', unit: 'pastor', minutes: 10 } },
         { type: 'upsert', coll: 'items', item: { id: uid(), meetingId: id, order: 1, title: 'Narrative 보고서 리뷰 (각 국·공동체)', kind: 'report', unit: 'all', minutes: 15 } },
         { type: 'upsert', coll: 'items', item: { id: uid(), meetingId: id, order: 9, title: '결정 및 액션 플랜 정리 · 클로징 기도', kind: 'report', unit: 'pastor', minutes: 10 } },
+        { type: 'carryOver', meetingId: id },
       ], '');
       setOpenId(id);
     }
@@ -251,6 +256,7 @@ function MeetingDetail({ doc, m, ops, mail, flags, say, onDeleted }) {
         </div>
       </section>
 
+      {m.status !== 'closed' && <CarryBanner doc={doc} m={m} ops={ops} />}
       <div className="row"><h3 className="grow" style={{ fontSize: 20, fontWeight: 800 }}>안건 {items.length}개 · {total}분</h3><button className="btn small primary" onClick={addItem}>+ 안건</button></div>
       {items.map((it, i) => <ItemCard key={it.id} doc={doc} it={it} ops={ops} onUp={() => move(i, -1)} onDown={() => move(i, 1)} first={i === 0} last={i === items.length - 1} />)}
 
@@ -293,6 +299,7 @@ function ItemCard({ doc, it, ops, onUp, onDown, first, last }) {
       <div className="meta">
         <KindPill kind={it.kind} />{it.unit && <span>{unitName(it.unit)}</span>}{it.presenter && <span>· {it.presenter}</span>}{it.minutes ? <span>· {it.minutes}분</span> : null}
         <OutcomePill outcome={it.outcome} />
+        {it.carryCount > 0 && <Pill tone="yellow">↻ 이월 {it.carryCount}회 · 처음 {fmtDate(doc.meetings.find((x) => x.id === it.firstMeetingId)?.date, false) || '지난 회의'}</Pill>}
         <span style={{ flex: 1 }} />
         <button className="btn small ghost" onClick={onUp} disabled={first} aria-label="위로">↑</button>
         <button className="btn small ghost" onClick={onDown} disabled={last} aria-label="아래로">↓</button>
@@ -301,6 +308,7 @@ function ItemCard({ doc, it, ops, onUp, onDown, first, last }) {
       {!edit ? <>
         <h4>{it.title}</h4>
         {it.narrative && <p className="body">{it.narrative}</p>}
+        {it.history && <p className="small" style={{ whiteSpace: 'pre-wrap', background: 'var(--tint)', padding: '8px 10px' }}><b>지난 논의</b>{'\n'}{it.history}</p>}
         {(it.objective || it.keyResults) && <p className="small"><b>목표</b> {it.objective}{it.keyResults && <><br /><b>핵심 결과</b> {it.keyResults}</>}</p>}
         {it.support && <p className="small"><b>필요한 지원</b> {it.support}</p>}
         {it.link && <a className="small" href={it.link} target="_blank" rel="noreferrer">참고 자료 ↗</a>}
@@ -331,6 +339,14 @@ function ItemCard({ doc, it, ops, onUp, onDown, first, last }) {
             {it.outcome === 'open' && <label className="check" style={{ fontSize: 14 }}><input type="checkbox" checked={it.voteOpen} onChange={(e) => ops({ type: 'upsert', coll: 'items', item: { ...it, voteOpen: e.target.checked } }, e.target.checked ? '투표를 열었어요' : '투표를 닫았어요')} />임원 앱에서 투표 받기</label>}
           </div>
           <VoteBar t={t} />
+          <div className="small" style={{ display: 'grid', gap: 2 }}>
+            {[['yes', 't-green'], ['no', 't-red'], ['abstain', 't-muted'], ['recuse', 't-muted']].map(([k, tone]) => {
+              const who = core.filter((m) => it.votes[m.id]?.v === k);
+              return who.length ? <span key={k}><b className={tone}>{VOTES[k]}</b> {who.map((m) => memberLabel(m)).join(', ')}</span> : null;
+            })}
+            {t.notVoted.length > 0 && <span className="muted"><b>아직</b> {t.notVoted.map((id) => memberLabel(core.find((m) => m.id === id))).join(', ')}</span>}
+            <span className="muted">🔒 누가 무엇을 찍었는지는 이 관리 화면에만 보여요. 국장·공동체장에게는 결과(승인·보류·반대)만 보입니다.</span>
+          </div>
           <p className="small">{t.attendedCore != null ? <>출석 Core {t.attendedCore}명 기준 </> : <>투표한 사람 기준 </>}과반 = 찬성 {Math.floor(t.base / 2) + 1}표 이상 → {t.passes ? <b className="t-green">가결 요건 충족</b> : <b className="t-muted">아직 미충족</b>}{t.quorumOk === false && <span className="t-red"> · 정족수 미달</span>}</p>
           <div className="tscroll"><table className="tbl"><tbody>
             {core.map((m) => (
@@ -696,5 +712,33 @@ function ImportModal({ doc, meeting, ops, say, onClose }) {
         </>}
       </div>
     </div>
+  );
+}
+
+/* ================= 지난 회의 미결 안건 이월 */
+function CarryBanner({ doc, m, ops }) {
+  const list = unresolvedFor(doc, m.id);
+  const [off, setOff] = useState({});
+  if (!list.length) return null;
+  const pick = list.filter((i) => !off[i.id]);
+  return (
+    <section className="panel" style={{ borderColor: 'var(--yellow)', borderWidth: 2 }}>
+      <h3>지난 회의에서 결정되지 않은 안건 {list.length}개</h3>
+      <p className="small muted">보류됐거나 결정·투표가 끝나지 않은 안건이에요. 이 회의 안건으로 올리면 지난 논의와 투표 결과가 함께 붙고, 투표는 새로 받습니다. 아젠다 메일을 보낼 때도 자동으로 올라가요.</p>
+      <div className="list">
+        {list.map((i) => {
+          const from = doc.meetings.find((x) => x.id === i.meetingId);
+          return (
+            <div key={i.id} className="row" style={{ alignItems: 'flex-start' }}>
+              <label className="check grow"><input type="checkbox" checked={!off[i.id]} onChange={(e) => setOff((x) => ({ ...x, [i.id]: !e.target.checked }))} />
+                <span><KindPill kind={i.kind} /> <OutcomePill outcome={i.outcome} /> <b>{i.title}</b><br /><span className="small muted">{fmtDate(from?.date) || ''} {from?.title}{i.carryCount ? ` · 이미 ${i.carryCount}번 넘어옴` : ''}</span></span>
+              </label>
+              <button className="link small" onClick={() => { if (confirm('이 안건을 더 이상 다음 회의로 넘기지 않을까요? (기록은 그대로 남아요)')) ops({ type: 'dropCarry', itemId: i.id }, '다음부터 올리지 않아요'); }}>더는 올리지 않기</button>
+            </div>
+          );
+        })}
+      </div>
+      <div className="row"><button className="btn small primary" disabled={!pick.length} onClick={() => ops({ type: 'carryOver', meetingId: m.id, itemIds: pick.map((i) => i.id) }, `${pick.length}개 안건을 이 회의에 올렸어요`)}>{pick.length}개를 이 회의 안건으로 올리기</button></div>
+    </section>
   );
 }

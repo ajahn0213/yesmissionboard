@@ -48,6 +48,16 @@ export const OUTCOMES = {
   noted: { label: '논의 완료', tone: 'blue' },
 };
 
+// 국장·공동체장 화면에 보이는 결과 (투표 수·누가 찍었는지는 담당 목회자만)
+export const MEMBER_OUTCOMES = {
+  open: { label: '논의 전', tone: 'muted' },
+  passed: { label: '가결 · 목회자 승인 대기', tone: 'yellow' },
+  approved: { label: '승인', tone: 'green' },
+  rejected: { label: '반대 (부결)', tone: 'red' },
+  held: { label: '보류', tone: 'blue' },
+  noted: { label: '논의 완료', tone: 'blue' },
+};
+
 export const TASK_STATUS = {
   todo: { label: '할 일', tone: 'muted' },
   doing: { label: '진행 중', tone: 'blue' },
@@ -146,6 +156,12 @@ export function normItem(i) {
     discussion: s(i?.discussion, 8000), // 논의 요지
     approvedAt: s(i?.approvedAt, 40),
     recusals: Array.isArray(i?.recusals) ? i.recusals.map((x) => s(x, 200)).slice(0, 20) : [],
+    // 지난 회의에서 결정되지 않아 넘어온 안건
+    carriedFrom: s(i?.carriedFrom, 20),
+    carriedTo: s(i?.carriedTo, 20),
+    firstMeetingId: s(i?.firstMeetingId, 20),
+    carryCount: Math.max(0, Math.min(99, Number(i?.carryCount) || 0)),
+    history: s(i?.history, 4000),
   };
 }
 
@@ -210,7 +226,8 @@ export function tally(doc, item) {
   for (const [mid, v] of Object.entries(item.votes || {})) if (core.some((m) => m.id === mid)) c[v.v]++;
   const attendedCore = meeting?.attendance?.length ? core.filter((m) => meeting.attendance.includes(m.id)).length : null;
   const voters = c.yes + c.no + c.abstain;
-  const base = Math.max(1, (attendedCore ?? voters) - c.recuse);
+  // 회피는 기준 인원에서 빼기 (출석 기준일 때만 — 투표한 사람 수에는 회피가 이미 빠져 있음)
+  const base = Math.max(1, attendedCore != null ? attendedCore - c.recuse : voters);
   const quorumNeed = Math.ceil((core.length * 2) / 3);
   return {
     ...c, voters, coreCount: core.length, attendedCore, base,
@@ -248,3 +265,17 @@ export function fmtTime(t) {
 }
 export const meetingWhen = (m) => [fmtDate(m.date), fmtTime(m.time)].filter(Boolean).join(' ');
 export const itemsOf = (doc, meetingId) => doc.items.filter((i) => i.meetingId === meetingId).sort((a, b) => a.order - b.order);
+
+// ---------- 이월: 지난 회의에서 아직 결정·마무리되지 않은 안건 (보고 제외)
+export function unresolvedFor(doc, meetingId) {
+  const target = doc.meetings.find((m) => m.id === meetingId);
+  if (!target) return [];
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const cut = target.date || today;
+  const already = new Set(doc.items.filter((i) => i.meetingId === meetingId).map((i) => i.carriedFrom).filter(Boolean));
+  const past = (m) => m.id !== meetingId && (m.status === 'done' || m.status === 'closed' || (m.date && m.date < cut));
+  return doc.items
+    .filter((i) => i.kind !== 'report' && ['open', 'held'].includes(i.outcome) && !i.carriedTo && !already.has(i.id))
+    .filter((i) => { const m = doc.meetings.find((x) => x.id === i.meetingId); return m && past(m); })
+    .sort((a, b) => (doc.meetings.find((m) => m.id === a.meetingId)?.date || '').localeCompare(doc.meetings.find((m) => m.id === b.meetingId)?.date || ''));
+}

@@ -1,5 +1,5 @@
 // 메일 — 아젠다 · 회의 결과 · 개인 링크 · 기한 알림 (Gmail 앱 비밀번호) — 서버 전용
-import { ITEM_KINDS, OUTCOMES, TASK_STATUS, unitName, meetingWhen, itemsOf, isMine, fmtDate, tally } from './model';
+import { ITEM_KINDS, MEMBER_OUTCOMES as OUTCOMES, TASK_STATUS, unitName, meetingWhen, itemsOf, isMine, fmtDate } from './model';
 
 export const mailReady = () => Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -49,6 +49,7 @@ export function agendaMail(d, meeting, member, link) {
 <td style="padding:10px 0;border-bottom:1px solid #e2e2de;">
 <div>${badge(ITEM_KINDS[i.kind].label, ITEM_KINDS[i.kind].tone)} ${i.unit ? `<span style="font-size:12px;color:#6d7478;">${esc(unitName(i.unit))}${i.presenter ? ' · ' + esc(i.presenter) : ''}</span>` : ''}${i.minutes ? ` <span style="font-size:12px;color:#6d7478;">· ${i.minutes}분</span>` : ''}</div>
 <div style="font-weight:700;font-size:16px;margin-top:4px;">${esc(i.title)}</div>
+${i.carryCount ? `<div style="font-size:12px;color:#8a5a00;margin-top:2px;font-weight:700;">↻ 지난 회의에서 넘어온 안건${i.carryCount > 1 ? ` (${i.carryCount}번째)` : ''}</div>` : ''}
 ${i.narrative ? `<div style="font-size:14px;color:#3a4c52;margin-top:4px;">${nl(i.narrative.length > 360 ? i.narrative.slice(0, 360) + '…' : i.narrative)}</div>` : ''}
 ${i.objective ? `<div style="font-size:13px;margin-top:4px;"><b>목표</b> ${esc(i.objective)}</div>` : ''}
 ${i.link ? `<div style="font-size:13px;margin-top:4px;"><a href="${esc(i.link)}" style="color:#1f6f9f;">참고 자료 열기</a></div>` : ''}
@@ -77,11 +78,9 @@ export function resultMail(d, meeting, member, link) {
   const taskRow = (t) => `<li style="margin:4px 0;"><b>${esc(t.title)}</b> <span style="font-size:12px;color:#6d7478;">— ${esc(unitName(t.unit) || '담당 미정')}${t.helpers ? ' / 협력 ' + esc(t.helpers) : ''}${t.due ? ' · 기한 ' + esc(fmtDate(t.due)) : ''}</span></li>`;
   const decRow = (i) => {
     const o = OUTCOMES[i.outcome];
-    const t = i.kind === 'decision' ? tally(d, i) : null;
     return `<div style="padding:10px 0;border-bottom:1px solid #e2e2de;">
 <div>${badge(o.label, o.tone)} <b style="font-size:15px;">${esc(i.title)}</b></div>
 ${i.decision ? `<div style="font-size:14px;margin-top:4px;">${nl(i.decision)}</div>` : i.discussion ? `<div style="font-size:14px;color:#3a4c52;margin-top:4px;">${nl(i.discussion)}</div>` : ''}
-${t && t.voters ? `<div style="font-size:12px;color:#6d7478;margin-top:4px;">찬성 ${t.yes} · 반대 ${t.no} · 기권 ${t.abstain}${t.recuse ? ' · 회피 ' + t.recuse : ''}</div>` : ''}
 </div>`;
   };
   const body = `
