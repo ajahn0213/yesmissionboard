@@ -320,3 +320,7 @@ details.fold > summary::-webkit-details-marker { display: none; }
 .fold-title:hover h4 { text-decoration: underline; }
 .agenda-item.folded { padding-top: 10px; padding-bottom: 10px; }
 .vote-cta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border: 1.5px dashed var(--red); }
+
+/* 함께 쓰는 기록 */
+.notes { display: grid; gap: 8px; padding: 12px 14px; background: #fbfaf6; border: 1px solid var(--line, #e3e3df); }
+.note { display: grid; gap: 2px; padding: 8px 10px; background: #fff; border-left: 3px solid var(--blue); font-size: 14px; }

@@ -91,3 +91,72 @@ export async function makeFollowups(doc, it, today) {
 // 결과가 나온 안건 중 아직 후속 작업을 만들지 않은 것
 export const needsFollowups = (doc, meetingId) => itemsOf(doc, meetingId).filter((i) => ['passed', 'approved', 'noted'].includes(i.outcome) && !i.followupsAt && i.kind !== 'report');
 export const needsChecklist = (doc, meetingId) => itemsOf(doc, meetingId).filter((i) => i.kind !== 'report' && !i.checklist.length && i.title !== '새 안건');
+
+// ---------- 회의록: 안건 + 임원들이 함께 쓴 기록 → 회의록 초안
+import { MEMBER_OUTCOMES as M_OUT, TASK_STATUS as T_ST, unitName as uName, fmtDate as fDate, fmtTime as fTime, memberLabel as mLabel, ITEM_KINDS as KINDS } from './model';
+
+export async function makeMinutes(doc, meeting) {
+  const items = doc.items.filter((i) => i.meetingId === meeting.id).sort((a, b) => a.order - b.order);
+  const notes = (doc.notes || []).filter((n) => n.meetingId === meeting.id);
+  const att = doc.members.filter((m) => meeting.attendance.includes(m.id)).map(mLabel).join(', ');
+  const general = notes.filter((n) => !n.itemId).map((n) => `  - (${n.name}) ${n.text}`).join('\n');
+  const body = items.map((i, k) => {
+    const ns = notes.filter((n) => n.itemId === i.id).map((n) => `  - (${n.name}) ${n.text}`).join('\n');
+    const ts = doc.tasks.filter((t) => t.itemId === i.id).map((t) => `  - ${t.title} / ${uName(t.unit) || '담당 미정'}${t.due ? ' / ' + t.due : ''}`).join('\n');
+    return `[${k + 1}] id=${i.id} · ${KINDS[i.kind]?.label || ''} · ${i.title}
+결과: ${i.kind === 'report' ? '보고' : M_OUT[i.outcome]?.label || '미정'}${i.carryCount ? ` (지난 회의에서 ${i.carryCount}회 넘어옴)` : ''}
+${i.narrative ? '현황: ' + i.narrative.slice(0, 800) + '\n' : ''}${i.discussion ? '관리자 기록(논의): ' + i.discussion + '\n' : ''}${i.decision ? '관리자 기록(결정): ' + i.decision + '\n' : ''}${i.checklist.length ? '정할 것:\n' + i.checklist.map((c) => `  - [${c.done ? 'x' : ' '}] ${c.text}`).join('\n') + '\n' : ''}임원 기록:
+${ns || '  (없음)'}
+${ts ? '할 일:\n' + ts : ''}`;
+  }).join('\n\n');
+  const out = await callTool({
+    max_tokens: 6000,
+    system: CONTEXT + `\n이번 일: 임원들이 회의 중에 각자 적은 기록을 모아 한 편의 회의록으로 정리합니다.
+- 여러 사람이 같은 내용을 적었으면 하나로 합치고, 서로 다르게 적었으면 둘 다 살리되 '의견이 갈렸다'는 식으로 정리하세요.
+- 기록에 없는 내용을 지어내지 마세요. 확실하지 않으면 '확인 필요'라고 적으세요.
+- 누가 어느 쪽에 투표했는지는 절대 쓰지 마세요. 결과만 씁니다.
+- discussion: 이 안건에서 나온 핵심 논의 3~6문장. decision: 결정된 것 한두 문장 (결정이 없으면 빈 문자열). open: 남은 질문 (없으면 빈 문자열).
+- summary: 회의 전체를 3~4문장으로. nextSteps: 다음 회의까지 점검할 것 (줄바꿈으로 구분).`,
+    messages: [{ role: 'user', content: `회의: ${fDate(meeting.date)} ${meeting.title}${meeting.place ? ' · ' + meeting.place : ''}
+회의 목표: ${meeting.purpose || '-'}
+출석: ${att || '기록 없음'}
+회의 전체에 대한 임원 기록:
+${general || '  (없음)'}
+
+안건:
+${body}` }],
+    tools: [{
+      name: 'submit_minutes_doc', description: '회의록',
+      input_schema: { type: 'object', properties: {
+        summary: { type: 'string' },
+        items: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, discussion: { type: 'string' }, decision: { type: 'string' }, open: { type: 'string' } }, required: ['id', 'discussion'] } },
+        nextSteps: { type: 'string' },
+      }, required: ['summary', 'items'] },
+    }],
+    tool_choice: { type: 'tool', name: 'submit_minutes_doc' },
+  });
+  const per = asList(out?.items, 'items').map((x) => asItem(x, 'discussion'));
+  const get = (id) => per.find((x) => x.id === id) || {};
+  const txt = (v) => (typeof v === 'string' ? v.trim() : '');
+  // 사람이 읽는 회의록 (그대로 고쳐 쓸 수 있게 글로)
+  const lines = [
+    `${meeting.title} 회의록`,
+    `일시 ${fDate(meeting.date)}${meeting.time ? ' ' + fTime(meeting.time) : ''}${meeting.place ? ' · 장소 ' + meeting.place : ''}`,
+    `출석 ${att || '기록 없음'}`,
+    meeting.purpose ? `회의 목표 ${meeting.purpose}` : '',
+    '',
+    '■ 요약',
+    txt(out?.summary) || '-',
+  ];
+  items.forEach((i, k) => {
+    const g = get(i.id);
+    const ts = doc.tasks.filter((t) => t.itemId === i.id);
+    lines.push('', `■ ${k + 1}. ${i.title}${i.kind === 'report' ? '' : `  [${M_OUT[i.outcome]?.label || '미정'}]`}`);
+    if (txt(g.discussion)) lines.push('논의: ' + txt(g.discussion));
+    if (txt(g.decision) || i.decision) lines.push('결정: ' + (i.decision || txt(g.decision)));
+    if (txt(g.open)) lines.push('남은 질문: ' + txt(g.open));
+    ts.forEach((t) => lines.push(`  · 할 일: ${t.title} — ${uName(t.unit) || '담당 미정'}${t.due ? ' · ' + fDate(t.due, false) : ''}`));
+  });
+  if (txt(out?.nextSteps)) lines.push('', '■ 다음 회의까지', txt(out.nextSteps));
+  return { text: lines.filter((l, n) => l !== '' || lines[n - 1] !== '').join('\n').replace(/^\n+/, ''), per };
+}

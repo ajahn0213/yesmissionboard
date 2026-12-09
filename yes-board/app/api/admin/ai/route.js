@@ -1,7 +1,7 @@
 // 관리자: 안건 AI — 논의 체크리스트 / 후속 작업
 import { guardAdmin, json, fail } from '@/lib/auth';
 import { aiReady } from '@/lib/ai';
-import { runChecklist, runFollowups, runForMeeting } from '@/lib/aiRun';
+import { runChecklist, runFollowups, runForMeeting, runMinutes } from '@/lib/aiRun';
 import { getDoc, updateDoc, rateLimit } from '@/lib/store';
 import { stripSecrets } from '@/lib/ops';
 
@@ -14,7 +14,8 @@ export async function POST(req) {
   if (!(await rateLimit('ai', 'admin', 120, 3600))) return fail('잠시 뒤 다시 해 주세요.', 429);
   const { kind, itemId, meetingId, again } = await req.json().catch(() => ({}));
   try {
-    if (meetingId) await runForMeeting(meetingId, kind);
+    if (kind === 'minutes') await runMinutes(meetingId);
+    else if (meetingId) await runForMeeting(meetingId, kind);
     else if (kind === 'checklist') await runChecklist(itemId);
     else if (kind === 'followups') {
       if (again) await updateDoc((x) => { const t = x.items.find((i) => i.id === itemId); if (t) t.followupsAt = ''; return x; });

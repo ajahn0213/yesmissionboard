@@ -88,7 +88,7 @@ export function blankDoc() {
       dueReminders: true,
       replyTo: '',
     },
-    members: [], meetings: [], items: [], tasks: [], proposals: [], comments: [], mailLog: [],
+    members: [], meetings: [], items: [], tasks: [], proposals: [], comments: [], notes: [], mailLog: [],
   };
 }
 
@@ -126,6 +126,9 @@ export function normMeeting(m) {
     notionUrl: okUrl(m?.notionUrl),
     agendaSentAt: s(m?.agendaSentAt, 40),
     resultSentAt: s(m?.resultSentAt, 40),
+    // 함께 쓰는 회의 기록 → 회의록
+    notesDone: Array.isArray(m?.notesDone) ? [...new Set(m.notesDone.map((x) => s(x, 20)))] : [],
+    minutes: { text: s(m?.minutes?.text, 30000), at: s(m?.minutes?.at, 40), auto: !!m?.minutes?.auto, publishedAt: s(m?.minutes?.publishedAt, 40) },
     createdAt: m?.createdAt || new Date().toISOString(),
   };
 }
@@ -167,6 +170,7 @@ export function normItem(i) {
     checklist: (Array.isArray(i?.checklist) ? i.checklist : []).slice(0, 12).map((c) => ({ id: s(c?.id, 12) || uid(), text: s(c?.text, 300), why: s(c?.why, 300), done: !!c?.done })).filter((c) => c.text),
     prepNote: s(i?.prepNote, 600),     // 회의 전에 채워야 할 정보 (AI)
     followupsAt: s(i?.followupsAt, 40),
+    voteRequestedAt: s(i?.voteRequestedAt, 40),
   };
 }
 
@@ -221,6 +225,7 @@ export function normalize(d) {
     tasks: (x.tasks || []).map(normTask),
     proposals: (x.proposals || []).map(normProposal),
     comments: (x.comments || []).slice(-2000),
+    notes: (x.notes || []).map(normNote).filter((n) => n.text && n.meetingId).slice(-3000),
     mailLog: (x.mailLog || []).slice(-200),
   };
 }
@@ -283,9 +288,26 @@ export function unresolvedFor(doc, meetingId) {
   const before = (m) => !(target.date && m.date && m.date >= target.date);
   const past = (m) => m.id !== meetingId && before(m) && (m.status === 'done' || m.status === 'closed' || (m.date && m.date < today));
   return doc.items
-    .filter((i) => i.kind !== 'report' && ['open', 'held'].includes(i.outcome) && !i.carriedTo && !already.has(i.id))
+    .filter((i) => i.kind !== 'report' && ['open', 'held'].includes(i.outcome) && !(i.outcome === 'open' && i.voteOpen) && !i.carriedTo && !already.has(i.id))
     .filter((i) => { const m = doc.meetings.find((x) => x.id === i.meetingId); return m && past(m); })
     .sort((a, b) => (doc.meetings.find((m) => m.id === a.meetingId)?.date || '').localeCompare(doc.meetings.find((m) => m.id === b.meetingId)?.date || ''));
+}
+
+// ---------- 회의 기록 (임원 모두가 서기): 사람마다 안건별로 한 칸
+export function normNote(n) {
+  return { id: s(n?.id, 20) || uid(), meetingId: s(n?.meetingId, 20), itemId: s(n?.itemId, 20), by: s(n?.by, 20), name: s(n?.name, 60), text: s(n?.text, 4000), at: s(n?.at, 40) || new Date().toISOString() };
+}
+// 투표가 열려 있는 안건 (회의 때 결정 못 하고 미룬 것 포함)
+export function pendingVotes(doc) {
+  return doc.items.filter((i) => i.kind === 'decision' && i.voteOpen && i.outcome === 'open' && doc.meetings.some((m) => m.id === i.meetingId));
+}
+export function missingVoters(doc, item) {
+  return doc.members.filter((m) => m.active && m.type === 'core' && !item.votes?.[m.id]);
+}
+// 기록 완료 대상: 출석 체크가 있으면 출석자, 없으면 활동 중인 임원 전원
+export function scribesOf(doc, meeting) {
+  const act = doc.members.filter((m) => m.active);
+  return meeting.attendance.length ? act.filter((m) => meeting.attendance.includes(m.id)) : act;
 }
 
 // ---------- 다음 회의: 끝나지 않은 회의 중 오늘 이후 가장 가까운 것 (날짜 없으면 맨 뒤)

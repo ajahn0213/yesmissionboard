@@ -1,5 +1,5 @@
 // 데이터 바꾸기 — 서버 전용 (관리자 ops, 임원 행동)
-import { normMember, normMeeting, normItem, normTask, normProposal, uid, tally, isMine, VOTES, TASK_STATUS, OUTCOMES, unresolvedFor, fmtDate, ownerOf, nextMeeting } from './model';
+import { normMember, normMeeting, normItem, normTask, normProposal, normNote, uid, tally, isMine, VOTES, TASK_STATUS, OUTCOMES, unresolvedFor, fmtDate, ownerOf, nextMeeting } from './model';
 
 const COLL = { members: normMember, meetings: normMeeting, items: normItem, tasks: normTask, proposals: normProposal };
 const now = () => new Date().toISOString();
@@ -85,6 +85,17 @@ export function applyAdminOp(d, op) {
       [...list.slice(0, at), ...moving, ...list.slice(at)].forEach((x, k) => { x.order = k; });
       return;
     }
+    case 'note': { // 관리자(담당 목회자)도 서기
+      writeNote(d, { id: 'admin', name: d.settings.pastorName || '담당 목회자' }, op);
+      return;
+    }
+    case 'minutes': {
+      const mt = d.meetings.find((x) => x.id === op.meetingId); if (!mt) no('회의를 찾을 수 없습니다.');
+      if (typeof op.text === 'string') mt.minutes.text = op.text.slice(0, 30000);
+      if (op.publish === true) mt.minutes.publishedAt = now();
+      if (op.publish === false) mt.minutes.publishedAt = '';
+      return;
+    }
     case 'uncarry': { // 넘어온 안건을 이번 회의에서 빼고, 다음에도 안 올림
       const it = d.items.find((x) => x.id === op.itemId); if (!it || !it.carriedFrom) no('넘어온 안건이 아닙니다.');
       const src = d.items.find((x) => x.id === it.carriedFrom);
@@ -134,7 +145,7 @@ export function applyMemberAction(d, me, a) {
       if (me.type !== 'core') no('투표는 Core 임원만 할 수 있어요. (Partner·Advisory는 의견으로 참여)');
       const it = d.items.find((x) => x.id === a.itemId); if (!it) no('안건을 찾을 수 없습니다.');
       const mt = d.meetings.find((x) => x.id === it.meetingId);
-      if (!it.voteOpen || it.outcome !== 'open' || !mt || mt.status === 'draft' || mt.status === 'closed') no('지금은 투표할 수 없는 안건입니다.');
+      if (!it.voteOpen || it.outcome !== 'open' || !mt) no('지금은 투표할 수 없는 안건입니다. (투표가 마감됐어요)');
       if (!a.v) { delete it.votes[me.id]; return; }
       if (!VOTES[a.v]) no('잘못된 투표입니다.');
       it.votes[me.id] = { v: a.v, at: now(), by: me.id };
@@ -154,6 +165,18 @@ export function applyMemberAction(d, me, a) {
       if (ownerOf(d, it).member?.id !== me.id && !me.isPastor) no('이 안건의 책임자만 체크할 수 있어요.');
       const c = it.checklist.find((x) => x.id === a.checkId); if (!c) no('항목을 찾을 수 없습니다.');
       c.done = !!a.done;
+      return;
+    }
+    case 'note': {
+      const mt = d.meetings.find((x) => x.id === a.meetingId);
+      if (!mt || mt.status === 'draft') no('회의를 찾을 수 없습니다.');
+      if (mt.minutes.publishedAt) no('회의록이 이미 공개돼서 기록을 고칠 수 없어요. 담당 목회자께 말씀해 주세요.');
+      writeNote(d, { id: me.id, name: [me.name, me.title].filter(Boolean).join(' ') }, a);
+      return;
+    }
+    case 'notesDone': {
+      const mt = d.meetings.find((x) => x.id === a.meetingId); if (!mt || mt.status === 'draft') no('회의를 찾을 수 없습니다.');
+      mt.notesDone = a.done ? [...new Set([...mt.notesDone, me.id])] : mt.notesDone.filter((x) => x !== me.id);
       return;
     }
     case 'comment': {
@@ -180,7 +203,13 @@ export function viewForMember(d, me) {
     me: { id: me.id, name: me.name, title: me.title, unit: me.unit, type: me.type, isPastor: me.isPastor },
     settings: { orgName: d.settings.orgName, pastorName: d.settings.pastorName },
     members: d.members.filter((m) => m.active).map((m) => ({ id: m.id, name: m.name, title: m.title, unit: m.unit, type: m.type, isPastor: m.isPastor, active: true })),
-    meetings: visibleMeetings,
+    meetings: visibleMeetings.map((m) => ({ ...m, minutes: m.minutes.publishedAt ? m.minutes : { text: '', publishedAt: '' } })),
+    // 회의 때 결정 못 해 미룬 투표 (준비 중인 회의로 넘어간 것도)
+    openVotes: d.items.filter((i) => i.kind === 'decision' && i.voteOpen && i.outcome === 'open').map(({ votes, recusals, ...i }) => {
+      const mt = d.meetings.find((m) => m.id === i.meetingId);
+      return { ...i, myVote: votes[me.id]?.v || '', meetingLabel: mt ? `${fmtDate(mt.date) || ''} ${mt.title}`.trim() : '' };
+    }),
+    notes: (d.notes || []).filter((n) => ids.has(n.meetingId)),
     // 투표: 내 표만. 몇 대 몇·누가 무엇을 찍었는지·회피 사유는 담당 목회자 화면에만
     items: d.items.filter((i) => ids.has(i.meetingId)).map(({ votes, recusals, ...i }) => ({ ...i, myVote: votes[me.id]?.v || '' })),
     tasks: d.tasks,
@@ -199,4 +228,15 @@ export function autoCarry(d) {
   if (!nx || !unresolvedFor(d, nx.id).length) return false;
   applyAdminOp(d, { type: 'carryOver', meetingId: nx.id });
   return true;
+}
+
+function writeNote(d, who, a) {
+  const mt = d.meetings.find((x) => x.id === a.meetingId); if (!mt) no('회의를 찾을 수 없습니다.');
+  if (a.itemId && !d.items.some((i) => i.id === a.itemId && i.meetingId === mt.id)) no('안건을 찾을 수 없습니다.');
+  d.notes = d.notes || [];
+  const text = String(a.text || '').slice(0, 4000);
+  const cur = d.notes.find((n) => n.meetingId === mt.id && n.itemId === (a.itemId || '') && n.by === who.id);
+  if (!text.trim()) { d.notes = d.notes.filter((n) => n !== cur); return; }
+  if (cur) { cur.text = text; cur.at = now(); cur.name = who.name; }
+  else d.notes.push(normNote({ meetingId: mt.id, itemId: a.itemId || '', by: who.id, name: who.name, text, at: now() }));
 }

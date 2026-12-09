@@ -121,3 +121,22 @@ export function reminderMail(d, member, tasks, link) {
 <p style="margin:22px 0 0;">${button(link, '내 할 일 열기')}</p>`;
   return { subject: `[임원단] 내일 기한 — ${tasks[0].title}${tasks.length > 1 ? ` 외 ${tasks.length - 1}건` : ''}`, html: frame({ eyebrow: 'REMINDER', title: '내일까지인 할 일', body, foot: FOOT }), text: tasks.map((t) => `- ${t.title} (${fmtDate(t.due)})`).join('\n') + `\n${link}` };
 }
+
+// 미뤄진 투표 요청: 아직 투표 안 한 Core 임원에게
+export function voteMail(d, member, items, link) {
+  const when = (i) => { const mt = d.meetings.find((m) => m.id === i.meetingId); return mt ? `${fmtDate(mt.date) || ''} ${mt.title}`.trim() : ''; };
+  const body = `<p style="margin:0;">${esc(member.name || member.title)}님, 회의 때 결정하지 못하고 <b>투표로 정하기로 한 안건</b>이 있어요. 아래 버튼으로 들어가 투표를 완료해 주세요.</p>
+${items.map((i) => `<div style="margin:14px 0 0;padding:12px 14px;border-left:4px solid #c11b32;background:#faf8f3;">
+<div style="font-size:12px;color:#6d7478;">${esc(when(i))}${i.carryCount ? ' · ↻ 지난 회의에서 넘어온 안건' : ''}</div>
+<div style="font-size:16px;font-weight:800;margin-top:2px;">${esc(i.title)}</div>
+${i.narrative ? `<div style="font-size:13px;margin-top:6px;">${nl(i.narrative.slice(0, 500))}${i.narrative.length > 500 ? '…' : ''}</div>` : ''}
+${i.objective ? `<div style="font-size:13px;margin-top:4px;"><b>정할 것</b> ${esc(i.objective)}</div>` : ''}
+</div>`).join('')}
+<p style="margin:22px 0 0;">${button(link, '투표하러 가기')}</p>
+<p style="margin:12px 0 0;font-size:13px;color:#6d7478;">찬성 · 반대 · 기권 · 회피(이해충돌) 중에서 고를 수 있어요. 누가 무엇을 골랐는지는 담당 목회자만 보고, 임원에게는 결과(승인·보류·반대)만 알려 드려요.</p>`;
+  return {
+    subject: `[임원단] 투표 요청 — ${items[0].title}${items.length > 1 ? ` 외 ${items.length - 1}건` : ''}`,
+    html: frame({ eyebrow: 'VOTE', title: '투표를 완료해 주세요', body, foot: FOOT }),
+    text: `투표 요청:\n${items.map((i) => '- ' + i.title).join('\n')}\n${link}`,
+  };
+}

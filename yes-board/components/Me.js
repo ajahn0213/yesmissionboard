@@ -43,7 +43,7 @@ export default function Me() {
 
   const me = v.me;
   const myTasks = v.tasks.filter((t) => isMine(t, me) && t.status !== 'done');
-  const toVote = me.type === 'core' ? v.items.filter((i) => i.voteOpen && i.outcome === 'open' && !i.myVote) : [];
+  const toVote = me.type === 'core' ? (v.openVotes || []).filter((i) => !i.myVote) : [];
   const T = (id, label, badge) => <button role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{label}{badge ? <span className="badge">{badge}</span> : null}</button>;
 
   return (
@@ -79,8 +79,43 @@ function pickMeeting(v) {
 
 function ThisMeeting({ v, act }) {
   const m = pickMeeting(v);
-  if (!m) return <p className="muted">아직 공개된 회의가 없어요.</p>;
-  return <MeetingView v={v} m={m} act={act} />;
+  // 회의 때 결정 못 해 메일로 받는 투표 — 지금 보이는 회의 밖의 것만 위에 따로
+  const elsewhere = v.me.type === 'core' ? (v.openVotes || []).filter((i) => !m || i.meetingId !== m.id) : [];
+  return (
+    <div style={{ display: 'grid', gap: 14 }}>
+      {elsewhere.length > 0 && (
+        <section className="panel" style={{ borderColor: 'var(--red)' }}>
+          <h3>🗳 투표해 주세요 <span className="muted" style={{ fontWeight: 600, fontSize: 14 }}>· {elsewhere.filter((i) => !i.myVote).length}건 남음</span></h3>
+          <p className="small muted" style={{ margin: 0 }}>회의 때 결정하지 못하고 투표로 정하기로 한 안건이에요.</p>
+          {elsewhere.map((i) => <ItemView key={i.id} v={v} i={i} n="🗳" act={act} label={i.meetingLabel} />)}
+        </section>
+      )}
+      {m ? <MeetingView v={v} m={m} act={act} /> : <p className="muted">아직 공개된 회의가 없어요.</p>}
+    </div>
+  );
+}
+
+/* 함께 쓰는 회의 기록: 내 칸 + 다른 임원 기록 */
+function NoteBox({ v, m, itemId, act, title }) {
+  const notes = (v.notes || []).filter((n) => n.meetingId === m.id && n.itemId === (itemId || ''));
+  const mine = notes.find((n) => n.by === v.me.id);
+  const others = notes.filter((n) => n.by !== v.me.id);
+  const [text, setText] = useState(mine?.text || '');
+  const [show, setShow] = useState(false);
+  useEffect(() => setText(mine?.text || ''), [mine?.text]);
+  const locked = !!m.minutes?.publishedAt || m.status === 'draft';
+  const live = m.status === 'live';
+  if (locked && !notes.length) return null;
+  return (
+    <div className="notes">
+      <div className="row"><b className="small grow">📝 {title || '회의 기록'}</b>{others.length > 0 && <button className="link small" onClick={() => setShow((x) => !x)}>{show ? '다른 기록 접기' : `다른 임원 기록 ${others.length}`}</button>}</div>
+      {(show || locked) && others.map((n) => <div key={n.id} className="note"><span className="small muted">{n.name}</span><div style={{ whiteSpace: 'pre-wrap' }}>{n.text}</div></div>)}
+      {!locked ? <>
+        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder={live ? '오가는 이야기·결정·숫자를 적어 주세요. 모두의 기록을 모아 회의록이 만들어져요.' : '이 안건에 대한 기록'} style={{ minHeight: live ? 80 : 56, fontSize: 14 }} />
+        {text !== (mine?.text || '') && <button className="btn small" style={{ justifySelf: 'start' }} onClick={() => act({ action: 'note', meetingId: m.id, itemId: itemId || '', text }, '기록했어요')}>기록 저장</button>}
+      </> : mine && <div className="note" style={{ borderLeftColor: 'var(--ink)' }}><span className="small muted">내 기록</span><div style={{ whiteSpace: 'pre-wrap' }}>{mine.text}</div></div>}
+    </div>
+  );
 }
 
 function MeetingView({ v, m, act }) {
@@ -97,7 +132,25 @@ function MeetingView({ v, m, act }) {
         {m.devotion && <p className="small"><b>묵상·기도</b> {m.devotion}</p>}
         {m.status === 'planned' && <p className="small muted">매뉴얼대로 모든 안건은 미리 읽은 문서를 바탕으로 진행해요. 회의 전에 읽고 기도로 준비해 주세요.</p>}
       </section>
-      {items.map((i, k) => <ItemView key={i.id} v={v} i={i} n={k + 1} act={act} />)}
+      {m.minutes?.publishedAt && (
+        <details className="panel fold" open>
+          <summary><b>📄 회의록</b> <span className="small muted">공개 {new Date(m.minutes.publishedAt).toLocaleDateString('ko-KR')}</span></summary>
+          <div style={{ whiteSpace: 'pre-wrap', fontSize: 14, lineHeight: 1.7 }}>{m.minutes.text}</div>
+        </details>
+      )}
+      {['live', 'done'].includes(m.status) && !m.minutes?.publishedAt && <p className="notice" style={{ margin: 0 }}>📝 모든 임원이 서기예요. 안건마다 아래 ‘회의 기록’ 칸에 적어 주세요. 다 적었으면 맨 아래 <b>다 적었어요</b>를 눌러 주세요.</p>}
+      {items.map((i, k) => <div key={i.id} style={{ display: 'grid', gap: 0 }}>
+        <ItemView v={v} i={i} n={k + 1} act={act} />
+        {m.status !== 'planned' && i.kind !== 'report' && <NoteBox v={v} m={m} itemId={i.id} act={act} />}
+      </div>)}
+      {m.status !== 'planned' && <NoteBox v={v} m={m} itemId="" act={act} title="회의 전체 · 기타 기록" />}
+      {['live', 'done', 'closed'].includes(m.status) && !m.minutes?.publishedAt && (
+        <section className="panel" style={{ background: 'var(--tint)', borderColor: 'transparent' }}>
+          {(m.notesDone || []).includes(v.me.id)
+            ? <div className="row"><span className="grow">✔ 기록 완료로 표시했어요. 모두 완료하면 회의록이 만들어져요.</span><button className="link small" onClick={() => act({ action: 'notesDone', meetingId: m.id, done: false }, '다시 적을 수 있어요')}>취소</button></div>
+            : <div className="row"><span className="grow small">이 회의 기록을 다 적었나요?</span><button className="btn small primary" onClick={() => act({ action: 'notesDone', meetingId: m.id, done: true }, '고마워요! 기록 완료로 표시했어요')}>다 적었어요</button></div>}
+        </section>
+      )}
       {tasks.length > 0 && (
         <section className="panel">
           <h3>이 회의의 실행 과제</h3>
@@ -110,7 +163,7 @@ function MeetingView({ v, m, act }) {
   );
 }
 
-function ItemView({ v, i, n, act }) {
+function ItemView({ v, i, n, act, label }) {
   const me = v.me;
   const [text, setText] = useState('');
   const [writing, setWriting] = useState(false);
@@ -128,6 +181,7 @@ function ItemView({ v, i, n, act }) {
   return (
     <article className={'agenda-item k-' + i.kind}>
       <div className="meta"><b>{n}</b><KindPill kind={i.kind} />{i.unit && <span>{unitName(i.unit)}</span>}{i.presenter && <span>· {i.presenter}</span>}{i.minutes ? <span>· {i.minutes}분</span> : null}<OutcomePill outcome={i.outcome} />{i.carryCount > 0 && <Pill tone="yellow">↻ 지난 회의에서 넘어옴</Pill>}{iOwn && <Pill tone="blue">내가 책임자</Pill>}</div>
+      {label && <span className="small muted">{label}</span>}
       <h4>{i.title}</h4>
       {i.narrative && <p className="body">{i.narrative}</p>}
       {i.history && <p className="small" style={{ whiteSpace: 'pre-wrap', background: 'var(--tint)', padding: '8px 10px' }}><b>지난 논의</b>{'\n'}{i.history}</p>}
@@ -271,7 +325,7 @@ function History({ v, act }) {
         <button key={x.id} className="meeting-card" onClick={() => setOpen(x.id)}>
           <span className="small muted">{meetingWhen(x) || '날짜 미정'} · {MEETING_STATUS[x.status]}</span>
           <b>{x.title}</b>
-          <span className="small muted">안건 {v.items.filter((i) => i.meetingId === x.id).length} · 할 일 {v.tasks.filter((t) => t.meetingId === x.id).length}</span>
+          <span className="small muted">안건 {v.items.filter((i) => i.meetingId === x.id).length} · 할 일 {v.tasks.filter((t) => t.meetingId === x.id).length}{x.minutes?.publishedAt ? ' · 📄 회의록' : ''}</span>
         </button>
       ))}
     </div>
