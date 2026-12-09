@@ -61,7 +61,8 @@ export async function parseMinutes(text, today) {
     tools: [TOOL], tool_choice: { type: 'tool', name: 'submit_minutes' },
   });
   if (!input) throw new Error('회의록을 읽지 못했습니다.');
-  return input;
+  const arr = (v) => { if (Array.isArray(v)) return v; if (typeof v === 'string') { try { const j = JSON.parse(v); return Array.isArray(j) ? j : []; } catch { return []; } } return []; };
+  return { ...input, items: arr(input.items), tasks: arr(input.tasks), openQuestions: typeof input.openQuestions === 'string' ? input.openQuestions : '' };
 }
 
 // Claude에 도구 호출 하나를 보내고 그 입력값을 돌려줌 (모델 이름이 없으면 다음 모델로)

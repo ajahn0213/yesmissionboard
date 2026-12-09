@@ -3,6 +3,19 @@ import { callTool, aiReady } from './importer';
 import { UNITS, ITEM_KINDS, OUTCOMES, unitName, ownerOf, memberLabel, itemsOf } from './model';
 
 export { aiReady };
+// 모델이 배열을 JSON 문자열이나 줄글로 돌려줄 때도 배열로 바꿔 줌
+export function asList(v, key) {
+  if (Array.isArray(v)) return v;
+  if (v && typeof v === 'object') return Array.isArray(v[key]) ? v[key] : Object.values(v);
+  if (typeof v === 'string') {
+    const t = v.trim();
+    try { const j = JSON.parse(t); return asList(j, key); } catch {}
+    const m = t.match(/\[[\s\S]*\]/); if (m) { try { return asList(JSON.parse(m[0]), key); } catch {} }
+    return t.split(/\n+/).map((x) => x.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+  }
+  return [];
+}
+const asItem = (c, textKey) => (typeof c === 'string' ? { [textKey]: c } : c || {});
 const UNIT_IDS = UNITS.map((u) => u.id);
 const CONTEXT = `당신은 남가주 사랑의교회 YES 청년부(약 215명, 4국: 예배·훈련·선교·친교, 공동체별 순모임) 임원단(YES Mission Board)의 회의 진행을 돕는 사역 행정 비서입니다.
 원칙: 임원단 결의는 권고적이며 담당 목회자의 최종 승인으로 효력이 생깁니다. 매뉴얼에 따라 모든 안건은 문서(Narrative·목표·핵심 결과) 중심으로 다루고, 결정은 구체적 책임자와 마감일이 있는 액션으로 이어져야 합니다.
@@ -35,8 +48,9 @@ export async function makeChecklist(doc, it) {
     }],
     tool_choice: { type: 'tool', name: 'submit_checklist' },
   });
-  if (!out?.checklist?.length) throw new Error('체크리스트를 만들지 못했습니다.');
-  return out;
+  const checklist = asList(out?.checklist, 'checklist').map((c) => asItem(c, 'text')).map((c) => ({ text: String(c.text || c.question || c.item || '').trim(), why: String(c.why || c.reason || '').trim() })).filter((c) => c.text);
+  if (!checklist.length) throw new Error('체크리스트를 만들지 못했습니다. 다시 눌러 주세요.');
+  return { checklist, prepNote: typeof out?.prepNote === 'string' ? out.prepNote : '' };
 }
 
 export async function makeFollowups(doc, it, today) {
@@ -65,10 +79,11 @@ export async function makeFollowups(doc, it, today) {
     }],
     tool_choice: { type: 'tool', name: 'submit_followups' },
   });
-  if (!out?.tasks?.length) throw new Error('후속 작업을 만들지 못했습니다.');
+  const list = asList(out?.tasks, 'tasks').map((t) => asItem(t, 'title')).filter((t) => String(t.title || '').trim());
+  if (!list.length) throw new Error('후속 작업을 만들지 못했습니다. 다시 눌러 주세요.');
   const add = (n) => { const t = new Date(today + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + Math.max(0, Math.min(90, n || 7))); return t.toISOString().slice(0, 10); };
-  return out.tasks.slice(0, 6).map((t) => ({
-    title: t.title, why: t.why, due: add(t.dueInDays), unit: UNIT_IDS.includes(t.unit) ? t.unit : it.unit, helpers: t.helpers || '',
+  return list.slice(0, 6).map((t) => ({
+    title: String(t.title).trim(), why: String(t.why || ''), due: add(Number(t.dueInDays)), unit: UNIT_IDS.includes(t.unit) ? t.unit : it.unit, helpers: t.helpers || '',
     assignees: owner ? [owner.id] : [],
   }));
 }
