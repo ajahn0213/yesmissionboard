@@ -146,6 +146,9 @@ export function normItem(i) {
     kind: ITEM_KINDS[i?.kind] ? i.kind : 'discussion',
     unit: okUnit(i?.unit),
     presenter: s(i?.presenter, 40),
+    // 올린 제안서 (임원도 앱에서 전문을 볼 수 있음)
+    proposal: s(i?.proposal, 20000),
+    proposalName: s(i?.proposalName, 200),
     minutes: Math.max(0, Math.min(180, Number(i?.minutes) || 0)),
     narrative: s(i?.narrative, 4000),   // 현황과 문제점
     objective: s(i?.objective, 600),

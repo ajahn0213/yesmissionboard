@@ -52,6 +52,7 @@ export function agendaMail(d, meeting, member, link) {
 ${i.carryCount ? `<div style="font-size:12px;color:#8a5a00;margin-top:2px;font-weight:700;">↻ 지난 회의에서 넘어온 안건${i.carryCount > 1 ? ` (${i.carryCount}번째)` : ''}</div>` : ''}
 ${i.narrative ? `<div style="font-size:14px;color:#3a4c52;margin-top:4px;">${nl(i.narrative.length > 360 ? i.narrative.slice(0, 360) + '…' : i.narrative)}</div>` : ''}
 ${i.objective ? `<div style="font-size:13px;margin-top:4px;"><b>목표</b> ${esc(i.objective)}</div>` : ''}
+${i.proposal ? `<div style="font-size:12px;margin-top:4px;">📎 제안서 전문은 앱에서 볼 수 있어요${i.proposalName ? ` (${esc(i.proposalName)})` : ''}</div>` : ''}
 ${ownerOf(d, i).member ? `<div style="font-size:12px;color:#6d7478;margin-top:4px;">책임자 ${esc(memberLabel(ownerOf(d, i).member))}</div>` : ''}
 ${i.checklist.length ? `<div style="font-size:13px;margin-top:6px;"><b>이 안건에서 정할 것</b><ul style="margin:4px 0 0;padding-left:18px;">${i.checklist.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></div>` : ''}
 ${i.link ? `<div style="font-size:13px;margin-top:4px;"><a href="${esc(i.link)}" style="color:#1f6f9f;">참고 자료 열기</a></div>` : ''}

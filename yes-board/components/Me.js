@@ -184,6 +184,7 @@ function ItemView({ v, i, n, act, label }) {
       {label && <span className="small muted">{label}</span>}
       <h4>{i.title}</h4>
       {i.narrative && <p className="body">{i.narrative}</p>}
+      {i.proposal && <details className="proposal"><summary>📎 제안서 전문 보기{i.proposalName ? ` — ${i.proposalName}` : ''}</summary><div className="proposal-body">{i.proposal}</div></details>}
       {i.history && <p className="small" style={{ whiteSpace: 'pre-wrap', background: 'var(--tint)', padding: '8px 10px' }}><b>지난 논의</b>{'\n'}{i.history}</p>}
       {(i.objective || i.keyResults) && <p className="small"><b>목표</b> {i.objective}{i.keyResults && <><br /><b>핵심 결과</b> {i.keyResults}</>}</p>}
       {i.support && <p className="small"><b>필요한 지원</b> {i.support}</p>}

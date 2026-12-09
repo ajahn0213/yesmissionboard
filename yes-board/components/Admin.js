@@ -233,6 +233,7 @@ function MeetingDetail({ doc, m, ops, mail, ai, aiBusy, flags, say, onDeleted })
   const addItem = () => ops({ type: 'upsert', coll: 'items', item: { id: uid(), meetingId: m.id, order: items.length, title: '새 안건', kind: 'discussion', minutes: 10 } }, '안건을 추가했어요');
 
   const [info, setInfo] = useState(!m.date);
+  const [drafting, setDrafting] = useState(false);
   const [allOpen, setAllOpen] = useState(null);
   const setStatus = (st, msg) => ops({ type: 'upsert', coll: 'meetings', item: { ...m, status: st } }, msg);
   const openCount = items.filter((i) => i.kind !== 'report' && i.outcome === 'open').length;
@@ -316,7 +317,8 @@ function MeetingDetail({ doc, m, ops, mail, ai, aiBusy, flags, say, onDeleted })
       {m.status !== 'closed' && <CarryBanner doc={doc} m={m} ops={ops} />}
       <div className="row"><h3 className="grow" style={{ fontSize: 20, fontWeight: 800 }}>안건 {items.length}개 · {total}분{carried > 0 && <span className="small" style={{ fontWeight: 600, marginLeft: 8 }}><Pill tone="yellow">↻ 지난 회의에서 {carried}개</Pill></span>}</h3>
         <button className="link small" onClick={() => setAllOpen((x) => !x)}>{allOpen ? '모두 접기' : '모두 펼치기'}</button>
-        <button className="btn small primary" onClick={addItem}>+ 안건</button></div>
+        {flags.ai && <button className="btn small primary" onClick={() => setDrafting(true)}>✨ 제안서·메모로 안건 만들기</button>}
+        <button className={'btn small' + (flags.ai ? '' : ' primary')} onClick={addItem}>+ 빈 안건</button></div>
       {items.map((it, i) => <ItemCard key={it.id} allOpen={allOpen} doc={doc} it={it} ops={ops} ai={ai} mail={mail} aiBusy={aiBusy} flags={flags} onUp={() => move(i, -1)} onDown={() => move(i, 1)} first={i === 0} last={i === items.length - 1} />)}
 
       <MinutesPanel doc={doc} m={m} ops={ops} ai={ai} aiBusy={aiBusy} flags={flags} />
@@ -336,6 +338,7 @@ function MeetingDetail({ doc, m, ops, mail, ai, aiBusy, flags, say, onDeleted })
         </div>
         <div className="row"><button className="btn small primary" disabled={!dirty} onClick={save}>저장</button></div>
       </details>
+      {drafting && <DraftModal doc={doc} meeting={m} ops={ops} say={say} onClose={() => setDrafting(false)} />}
       {importing && <ImportModal doc={doc} meeting={m} ops={ops} say={say} onClose={() => setImporting(false)} />}
     </div>
   );
@@ -403,6 +406,7 @@ function ItemCard({ doc, it, ops, ai, mail, aiBusy = {}, flags = {}, onUp, onDow
         {(it.objective || it.keyResults) && <p className="small"><b>목표</b> {it.objective}{it.keyResults && <><br /><b>핵심 결과</b> {it.keyResults}</>}</p>}
         {it.support && <p className="small"><b>필요한 지원</b> {it.support}</p>}
         {it.link && <a className="small" href={it.link} target="_blank" rel="noreferrer">참고 자료 ↗</a>}
+        {it.proposal && <ProposalView it={it} />}
         {it.kind !== 'report' && <p className="small" style={{ margin: 0 }}><b>책임자</b> {owner.member ? <>{memberLabel(owner.member)}{owner.auto && <span className="muted"> (주관 국·공동체장 — 편집에서 바꿀 수 있어요)</span>}</> : <span className="t-red">아직 없어요 — 편집에서 정해 주세요</span>}</p>}
       </> : (
         <div style={{ display: 'grid', gap: 10 }}>
@@ -424,6 +428,7 @@ function ItemCard({ doc, it, ops, ai, mail, aiBusy = {}, flags = {}, onUp, onDow
           </div>
           <label className="field">핵심 결과 (Key Results)<textarea value={f.keyResults} onChange={(e) => set('keyResults', e.target.value)} style={{ minHeight: 70 }} /></label>
           <label className="field">참고 자료 링크<input value={f.link} onChange={(e) => set('link', e.target.value)} placeholder="https://… (구글 문서·노션)" /></label>
+          {f.proposal && <label className="field">제안서 전문 <span className="muted" style={{ fontWeight: 400 }}>(임원에게 보여요 · 비우면 안 보여요)</span><textarea value={f.proposal} onChange={(e) => set('proposal', e.target.value)} style={{ minHeight: 140 }} /></label>}
           <div className="row"><button className="btn small primary" onClick={save}>저장</button><span className="grow" /><button className="btn small ghost danger" onClick={() => { if (confirm('이 안건을 지울까요?')) ops({ type: 'delete', coll: 'items', id: it.id }, '지웠습니다'); }}>안건 삭제</button></div>
         </div>
       )}
@@ -511,6 +516,95 @@ function ItemCard({ doc, it, ops, ai, mail, aiBusy = {}, flags = {}, onUp, onDow
       {it.carriedFrom && it.outcome === 'open' && <button className="link small" style={{ justifySelf: 'start' }} onClick={() => { if (confirm('이 안건을 이번 회의에서 빼고, 앞으로도 다음 회의로 넘기지 않을까요? (지난 기록은 남아요)')) ops({ type: 'uncarry', itemId: it.id }, '이번 회의에서 뺐어요'); }}>이 안건 빼기 (더는 안 넘김)</button>}
       </>}
     </article>
+  );
+}
+
+/* ================= 제안서 보기 */
+export function ProposalView({ it }) {
+  return (
+    <details className="proposal">
+      <summary>📎 제안서 전문 보기{it.proposalName ? ` — ${it.proposalName}` : ''}</summary>
+      <div className="proposal-body">{it.proposal}</div>
+    </details>
+  );
+}
+
+/* ================= 제안서·메모 → 안건 (AI) */
+function DraftModal({ doc, meeting, ops, say, onClose }) {
+  const [text, setText] = useState('');
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState(null);
+  const [keep, setKeep] = useState(true);
+  const members = doc.members.filter((m) => m.active);
+  async function pick(f) {
+    if (!f) return setFile(null);
+    if (f.size > 3 * 1024 * 1024) { say('파일이 너무 커요 (3MB까지). PDF로 줄이거나 나눠 주세요.'); return; }
+    const data = await new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = bad; r.readAsDataURL(f); });
+    setFile({ name: f.name, type: f.type, data });
+  }
+  async function run() {
+    setBusy(true);
+    try { const r = await call('/api/admin/draft', { text, file }); setRes(r.items.map((x) => ({ ...x, pick: true }))); }
+    catch (e) { say(e.message); } finally { setBusy(false); }
+  }
+  const upd = (k, key, val) => setRes((list) => list.map((x, n) => (n === k ? { ...x, [key]: val } : x)));
+  async function add() {
+    const list = itemsOf(doc, meeting.id);
+    let at = list.findIndex((x) => /클로징|결정 및 액션/.test(x.title)); if (at < 0) at = list.length;
+    const chosen = res.filter((x) => x.pick);
+    const newOnes = chosen.map((x, n) => ({ id: uid(), meetingId: meeting.id, title: x.title, kind: x.kind, unit: x.unit, ownerId: x.ownerId, minutes: x.minutes, narrative: x.narrative, objective: x.objective, keyResults: x.keyResults, support: x.support, prepNote: x.prepNote,
+      checklist: x.checklist.map((c) => ({ id: uid(), text: c.text, why: c.why, done: false })),
+      proposal: keep ? x.proposalText : '', proposalName: keep && x.proposalText ? (file?.name || '') : '', voteOpen: false }));
+    const ordered = [...list.slice(0, at), ...newOnes, ...list.slice(at)];
+    const opsList = ordered.map((x, k) => ({ type: 'upsert', coll: 'items', item: { ...x, order: k } }));
+    if (await ops(opsList, `안건 ${newOnes.length}개를 넣었어요`)) onClose();
+  }
+  return (
+    <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && !busy && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="제안서로 안건 만들기" style={{ maxWidth: 820 }}>
+        <h3>✨ 제안서·메모로 안건 만들기</h3>
+        {!res ? <>
+          <p className="small muted" style={{ margin: 0 }}>대충 적어도 돼요. 제안서 파일을 올리면 AI가 읽고 제목·현황·목표·정할 것·책임자까지 안건으로 정리해요. 주제가 여러 개면 나눠 줘요. 저장 전에 고칠 수 있어요.</p>
+          <textarea style={{ minHeight: 160 }} value={text} onChange={(e) => setText(e.target.value)} placeholder={'예) 봄텀 수련회 장소 두 곳 견적 받음. A 빅베어 1인 $180, B 팜스프링스 $150. 3월 말 아니면 4월 초. 친교국이 맡아야 할 듯. 예산 결정 필요'} />
+          <label className="field">제안서 파일 <span className="muted" style={{ fontWeight: 400 }}>(PDF · Word .docx · 텍스트 · 사진 / 3MB까지 · 선택)</span>
+            <input type="file" accept=".pdf,.docx,.txt,.md,image/*" onChange={(e) => pick(e.target.files?.[0])} />
+          </label>
+          {file && <p className="small" style={{ margin: 0 }}>📎 {file.name}</p>}
+          <div className="row">
+            <button className="btn small primary" disabled={busy || (!file && text.trim().length < 8)} onClick={run}>{busy ? 'AI가 읽고 정리하는 중… (20~60초)' : '✨ 안건으로 정리하기'}</button>
+            <button className="btn small" disabled={busy} onClick={onClose}>닫기</button>
+          </div>
+        </> : <>
+          <p className="small muted" style={{ margin: 0 }}>안건 {res.length}개로 정리했어요. 고칠 곳은 고치고, 넣을 것만 골라 주세요.</p>
+          {res.map((x, k) => (
+            <div key={k} className="panel" style={{ display: 'grid', gap: 8, opacity: x.pick ? 1 : 0.5 }}>
+              <div className="row">
+                <input type="checkbox" checked={x.pick} onChange={(e) => upd(k, 'pick', e.target.checked)} aria-label="이 안건 넣기" />
+                <input className="grow" style={{ fontWeight: 800, fontSize: 16 }} value={x.title} onChange={(e) => upd(k, 'title', e.target.value)} aria-label="안건 제목" />
+              </div>
+              <div className="grid2">
+                <label className="field">유형<select value={x.kind} onChange={(e) => upd(k, 'kind', e.target.value)}>{Object.entries(ITEM_KINDS).map(([id, v]) => <option key={id} value={id}>{v.label}</option>)}</select></label>
+                <label className="field">주관<select value={x.unit} onChange={(e) => upd(k, 'unit', e.target.value)}><option value="">—</option>{UNITS.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
+                <label className="field">책임자<select value={x.ownerId} onChange={(e) => upd(k, 'ownerId', e.target.value)}><option value="">{(() => { const a = ownerOf(doc, { unit: x.unit, ownerId: '' }).member; return a ? `자동 — ${memberLabel(a)}` : '— 정하지 않음'; })()}</option>{members.map((m) => <option key={m.id} value={m.id}>{memberLabel(m)}</option>)}</select></label>
+                <label className="field">시간(분)<input type="number" min="5" max="60" value={x.minutes} onChange={(e) => upd(k, 'minutes', Number(e.target.value) || 10)} /></label>
+              </div>
+              <label className="field">현황과 문제점<textarea value={x.narrative} onChange={(e) => upd(k, 'narrative', e.target.value)} style={{ minHeight: 90 }} /></label>
+              <label className="field">이번 회의 목표<textarea value={x.objective} onChange={(e) => upd(k, 'objective', e.target.value)} style={{ minHeight: 50 }} /></label>
+              {x.checklist.length > 0 && <div className="small"><b>이 안건에서 정할 것</b><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{x.checklist.map((c, n) => <li key={n}>{c.text}</li>)}</ul></div>}
+              {x.prepNote && <p className="small" style={{ margin: 0 }}><b>책임자 준비</b> {x.prepNote}</p>}
+              {x.proposalText && <details className="proposal"><summary>📎 정리된 제안서 전문 ({x.proposalText.length.toLocaleString()}자)</summary><div className="proposal-body">{x.proposalText}</div></details>}
+            </div>
+          ))}
+          {res.some((x) => x.proposalText) && <label className="check"><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />제안서 전문도 임원에게 보여 주기 (안건 안 ‘📎 제안서 보기’)</label>}
+          <div className="row">
+            <button className="btn small primary" disabled={!res.some((x) => x.pick && x.title.trim())} onClick={add}>골라서 이 회의에 넣기 ({res.filter((x) => x.pick).length})</button>
+            <button className="btn small" onClick={() => setRes(null)}>다시 하기</button>
+            <span className="grow" /><button className="btn small" onClick={onClose}>닫기</button>
+          </div>
+        </>}
+      </div>
+    </div>
   );
 }
 

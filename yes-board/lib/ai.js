@@ -160,3 +160,52 @@ ${body}` }],
   if (txt(out?.nextSteps)) lines.push('', '■ 다음 회의까지', txt(out.nextSteps));
   return { text: lines.filter((l, n) => l !== '' || lines[n - 1] !== '').join('\n').replace(/^\n+/, ''), per };
 }
+
+// ---------- 제안서·메모 → 안건 초안 (여러 개면 나눠서)
+export async function draftItems(doc, { text, file }) {
+  const content = [];
+  if (file?.kind === 'pdf') content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: file.data } });
+  if (file?.kind === 'image') content.push({ type: 'image', source: { type: 'base64', media_type: file.mime, data: file.data } });
+  const members = doc.members.filter((m) => m.active).map((m) => `${m.id}=${memberLabel(m)}(${unitName(m.unit)})`).join(', ');
+  content.push({ type: 'text', text: `${file?.name ? `올린 파일: ${file.name}\n` : ''}${file?.text ? `[파일 내용]\n${file.text.slice(0, 60000)}\n\n` : ''}${text ? `[담당 목회자가 적은 메모]\n${text}` : ''}\n\n임원 목록(id=이름): ${members}` });
+  const out = await callTool({
+    max_tokens: 12000,
+    system: CONTEXT + `\n이번 일: 담당 목회자가 대충 적은 메모나 올린 제안서를 읽고, 임원단 회의에 올릴 안건으로 정리합니다.
+- 서로 다른 결정이 필요한 주제가 섞여 있으면 안건을 나누세요 (보통 1개, 많아야 4개).
+- kind: decision(투표로 정할 것) / discussion(의견을 모을 것) / feedback(피드백 요청) / report(알림·보고만).
+- unit은 주관 국·공동체 id (${UNIT_IDS.join(', ')}) 중 하나, 모르면 빈 문자열. ownerId는 임원 목록의 id 중 이 안건을 맡기 알맞은 사람, 분명하지 않으면 빈 문자열.
+- narrative: 현황과 문제점 (왜 지금 이 안건인가) 3~6문장. objective: 이 회의에서 얻을 결론 한두 문장. keyResults: 성공했을 때 보이는 결과(줄바꿈). support: 필요한 예산·사람·지원(없으면 빈 문자열).
+- checklist: 회의에서 정해야 할 질문 4~7개 (text, why). prepNote: 회의 전 책임자가 준비할 것.
+- minutes: 회의에서 쓸 시간(분). 결정 10~20, 보고 5.
+- proposalText: 제안서(파일)가 있으면 그 내용을 임원이 읽기 좋게 정리한 전문 (원문의 사실·숫자를 그대로, 제목과 목록 유지, 요약하지 말 것). 메모만 있으면 빈 문자열. 첫 번째 안건에만 넣으세요.
+- 원문에 없는 날짜·금액·이름을 지어내지 마세요. 원문이 영어여도 안건은 한국어로.`,
+    messages: [{ role: 'user', content }],
+    tools: [{
+      name: 'submit_agenda_items', description: '안건 초안',
+      input_schema: { type: 'object', properties: {
+        items: { type: 'array', items: { type: 'object', properties: {
+          title: { type: 'string' }, kind: { type: 'string', enum: ['decision', 'discussion', 'feedback', 'report'] }, unit: { type: 'string' }, ownerId: { type: 'string' },
+          minutes: { type: 'number' }, narrative: { type: 'string' }, objective: { type: 'string' }, keyResults: { type: 'string' }, support: { type: 'string' },
+          checklist: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, why: { type: 'string' } } } },
+          prepNote: { type: 'string' }, proposalText: { type: 'string' },
+        }, required: ['title', 'kind', 'narrative', 'objective'] } },
+      }, required: ['items'] },
+    }],
+    tool_choice: { type: 'tool', name: 'submit_agenda_items' },
+  });
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+  const items = asList(out?.items, 'items').map((x) => asItem(x, 'title')).filter((x) => str(x.title)).slice(0, 6).map((x) => ({
+    title: str(x.title).slice(0, 200),
+    kind: ['decision', 'discussion', 'feedback', 'report'].includes(x.kind) ? x.kind : 'discussion',
+    unit: UNIT_IDS.includes(x.unit) ? x.unit : '',
+    ownerId: doc.members.some((m) => m.id === x.ownerId && m.active) ? x.ownerId : '',
+    minutes: Math.max(5, Math.min(60, Math.round(Number(x.minutes) || 15))),
+    narrative: str(x.narrative), objective: str(x.objective), keyResults: str(x.keyResults), support: str(x.support),
+    checklist: asList(x.checklist, 'checklist').map((c) => asItem(c, 'text')).map((c) => ({ text: str(c.text), why: str(c.why) })).filter((c) => c.text).slice(0, 8),
+    prepNote: str(x.prepNote), proposalText: str(x.proposalText),
+  }));
+  if (!items.length) throw new Error('안건을 만들지 못했어요. 내용을 조금 더 적어 다시 해 주세요.');
+  // 파일 원문이 있으면 AI가 정리한 전문이 비어도 원문을 붙임
+  if (file?.text && !items[0].proposalText) items[0].proposalText = file.text.slice(0, 20000);
+  return items;
+}
