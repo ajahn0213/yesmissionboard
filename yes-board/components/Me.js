@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { UNITS, ITEM_KINDS, TASK_STATUS, VOTES, MEMBER_TYPES, MEMBER_OUTCOMES, unitName, meetingWhen, isMine, fmtDate, MEETING_STATUS } from '@/lib/model';
+import { UNITS, ITEM_KINDS, TASK_STATUS, VOTES, MEMBER_TYPES, MEMBER_OUTCOMES, unitName, meetingWhen, isMine, fmtDate, MEETING_STATUS, ownerOf, memberLabel } from '@/lib/model';
 import { Pill, KindPill, dueLabel, Toast, todayStr } from './ui';
 const OutcomePill = ({ outcome }) => (outcome && outcome !== 'open' ? <Pill tone={MEMBER_OUTCOMES[outcome].tone}>{MEMBER_OUTCOMES[outcome].label}</Pill> : null);
 
@@ -117,19 +117,36 @@ function ItemView({ v, i, n, act }) {
   const [reason, setReason] = useState('');
   const comments = v.comments.filter((c) => c.itemId === i.id);
   const canVote = me.type === 'core' && i.voteOpen && i.outcome === 'open';
+  const owner = ownerOf(v, i).member;
+  const iOwn = owner?.id === me.id;
+  const canCheck = iOwn || me.isPastor;
+  const follow = v.tasks.filter((t) => t.itemId === i.id);
   async function vote(val) {
     if (val === 'recuse' && !reason.trim()) { setReason(' '); return; }
     await act({ action: 'vote', itemId: i.id, v: i.myVote === val ? '' : val, reason: reason.trim() }, i.myVote === val ? '투표를 취소했어요' : `${VOTES[val]}(으)로 투표했어요`);
   }
   return (
     <article className={'agenda-item k-' + i.kind}>
-      <div className="meta"><b>{n}</b><KindPill kind={i.kind} />{i.unit && <span>{unitName(i.unit)}</span>}{i.presenter && <span>· {i.presenter}</span>}{i.minutes ? <span>· {i.minutes}분</span> : null}<OutcomePill outcome={i.outcome} />{i.carryCount > 0 && <Pill tone="yellow">↻ 지난 회의에서 넘어옴</Pill>}</div>
+      <div className="meta"><b>{n}</b><KindPill kind={i.kind} />{i.unit && <span>{unitName(i.unit)}</span>}{i.presenter && <span>· {i.presenter}</span>}{i.minutes ? <span>· {i.minutes}분</span> : null}<OutcomePill outcome={i.outcome} />{i.carryCount > 0 && <Pill tone="yellow">↻ 지난 회의에서 넘어옴</Pill>}{iOwn && <Pill tone="blue">내가 책임자</Pill>}</div>
       <h4>{i.title}</h4>
       {i.narrative && <p className="body">{i.narrative}</p>}
       {i.history && <p className="small" style={{ whiteSpace: 'pre-wrap', background: 'var(--tint)', padding: '8px 10px' }}><b>지난 논의</b>{'\n'}{i.history}</p>}
       {(i.objective || i.keyResults) && <p className="small"><b>목표</b> {i.objective}{i.keyResults && <><br /><b>핵심 결과</b> {i.keyResults}</>}</p>}
       {i.support && <p className="small"><b>필요한 지원</b> {i.support}</p>}
       {i.link && <a className="small" href={i.link} target="_blank" rel="noreferrer">참고 자료 ↗</a>}
+      {i.kind !== 'report' && owner && <p className="small" style={{ margin: 0 }}><b>책임자</b> {memberLabel(owner)}</p>}
+      {i.kind !== 'report' && i.checklist.length > 0 && (
+        <div className="checklist">
+          <b>이 안건에서 정할 것 <span className="muted" style={{ fontWeight: 400 }}>· {i.checklist.filter((c) => c.done).length}/{i.checklist.length}{canCheck ? ' · 정해지면 체크해 주세요' : ''}</span></b>
+          {i.checklist.map((c) => (
+            <label key={c.id} className="check" style={{ fontSize: 14, cursor: canCheck ? 'pointer' : 'default' }}>
+              <input type="checkbox" checked={c.done} disabled={!canCheck} onChange={(e) => act({ action: 'check', itemId: i.id, checkId: c.id, done: e.target.checked }, '')} />
+              <span><span style={c.done ? { textDecoration: 'line-through', color: 'var(--muted)' } : null}>{c.text}</span>{c.why && <span className="small muted" style={{ display: 'block', fontWeight: 400 }}>{c.why}</span>}</span>
+            </label>
+          ))}
+          {iOwn && i.prepNote && i.outcome === 'open' && <p className="small" style={{ margin: 0, padding: '8px 10px', background: '#fff5d9' }}><b>회의 전에 준비해 오세요</b> {i.prepNote}</p>}
+        </div>
+      )}
       {i.discussion && i.outcome !== 'open' && <p className="small muted" style={{ whiteSpace: 'pre-wrap' }}>{i.discussion}</p>}
       {i.decision && i.outcome !== 'open' && <div className="decision-box">{i.decision}</div>}
 
@@ -148,6 +165,12 @@ function ItemView({ v, i, n, act }) {
       )}
       {i.kind === 'decision' && me.type !== 'core' && i.voteOpen && <span className="small muted">{MEMBER_TYPES[me.type].label} 임원은 투표 대신 아래에 의견을 남겨 주세요.</span>}
 
+      {follow.length > 0 && i.outcome !== 'open' && (
+        <div style={{ display: 'grid', gap: 6 }}>
+          <b className="small">{iOwn ? '이제 내가 할 일' : '이후 할 일'}</b>
+          <div className="list">{follow.map((t) => <TaskRow key={t.id} v={v} t={t} act={act} />)}</div>
+        </div>
+      )}
       {comments.map((c) => <div key={c.id} className="comment"><b>{c.name}</b> <span className="small muted">{new Date(c.at).toLocaleDateString('ko-KR')}</span><br />{c.text}</div>)}
       {!writing ? <button className="link small" style={{ justifySelf: 'start' }} onClick={() => setWriting(true)}>의견·자료 남기기</button> : (
         <div className="row" style={{ gap: 6 }}>
@@ -168,7 +191,8 @@ function TaskRow({ v, t, act }) {
     <div className={'task' + (t.status === 'done' ? ' done' : '')}>
       {mine ? <button className="chk" aria-label={t.status === 'done' ? '완료 취소' : '완료로 표시'} onClick={() => act({ action: 'task', taskId: t.id, status: t.status === 'done' ? 'doing' : 'done' }, t.status === 'done' ? '다시 진행 중으로' : '완료! 수고하셨어요')}>{t.status === 'done' ? '✓' : ''}</button> : <span style={{ width: 26 }} />}
       <div style={{ display: 'grid', gap: 2 }}>
-        <span className="title">{t.title}</span>
+        <span className="title">{t.ai && <span className="ai-tag" title="AI가 결정 내용을 보고 제안한 할 일">✨ AI</span>}{t.title}</span>
+        {t.why && <span className="small muted">{t.why}</span>}
         <span className="small muted">{unitName(t.unit) || '담당 미정'}{t.helpers ? ` · 협력 ${t.helpers}` : ''}</span>
         {t.note && !open && <span className="small">💬 {t.note}{t.updatedBy ? <span className="muted"> — {t.updatedBy}</span> : null}</span>}
         {mine && open && (

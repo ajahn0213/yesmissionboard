@@ -1,5 +1,5 @@
 // 메일 — 아젠다 · 회의 결과 · 개인 링크 · 기한 알림 (Gmail 앱 비밀번호) — 서버 전용
-import { ITEM_KINDS, MEMBER_OUTCOMES as OUTCOMES, TASK_STATUS, unitName, meetingWhen, itemsOf, isMine, fmtDate } from './model';
+import { ITEM_KINDS, MEMBER_OUTCOMES as OUTCOMES, TASK_STATUS, unitName, meetingWhen, itemsOf, isMine, fmtDate, ownerOf, memberLabel } from './model';
 
 export const mailReady = () => Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -41,7 +41,7 @@ const FOOT = '이 메일은 YES Mission Board(임원단) 앱에서 보냈습니�
 // ---------- 아젠다 (회의 전)
 export function agendaMail(d, meeting, member, link) {
   const items = itemsOf(d, meeting.id);
-  const mine = items.filter((i) => i.unit && (i.unit === member.unit || (i.unit === 'community' && ['faith', 'hope', 'love', 'shalom'].includes(member.unit))));
+  const mine = items.filter((i) => ownerOf(d, i).member?.id === member.id);
   const toVote = items.filter((i) => i.kind === 'decision');
   const when = [meetingWhen(meeting), meeting.place].filter(Boolean).join(' · ');
   const list = items.map((i, k) => `<tr>
@@ -52,12 +52,15 @@ export function agendaMail(d, meeting, member, link) {
 ${i.carryCount ? `<div style="font-size:12px;color:#8a5a00;margin-top:2px;font-weight:700;">↻ 지난 회의에서 넘어온 안건${i.carryCount > 1 ? ` (${i.carryCount}번째)` : ''}</div>` : ''}
 ${i.narrative ? `<div style="font-size:14px;color:#3a4c52;margin-top:4px;">${nl(i.narrative.length > 360 ? i.narrative.slice(0, 360) + '…' : i.narrative)}</div>` : ''}
 ${i.objective ? `<div style="font-size:13px;margin-top:4px;"><b>목표</b> ${esc(i.objective)}</div>` : ''}
+${ownerOf(d, i).member ? `<div style="font-size:12px;color:#6d7478;margin-top:4px;">책임자 ${esc(memberLabel(ownerOf(d, i).member))}</div>` : ''}
+${i.checklist.length ? `<div style="font-size:13px;margin-top:6px;"><b>이 안건에서 정할 것</b><ul style="margin:4px 0 0;padding-left:18px;">${i.checklist.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></div>` : ''}
 ${i.link ? `<div style="font-size:13px;margin-top:4px;"><a href="${esc(i.link)}" style="color:#1f6f9f;">참고 자료 열기</a></div>` : ''}
 </td></tr>`).join('');
   const body = `
 <p style="margin:0 0 6px;">${esc(member.name || member.title)}님, 이번 임원단 회의 아젠다를 미리 보내 드립니다. 매뉴얼대로 <b>모든 안건은 미리 읽은 문서를 바탕으로</b> 진행하니, 회의 전에 한 번 읽고 기도로 준비해 주세요.</p>
 ${meeting.purpose ? `<p style="margin:10px 0 0;padding:12px 14px;background:#f4f4f1;font-size:14px;"><b>회의 목표</b><br>${nl(meeting.purpose)}</p>` : ''}
-${mine.length ? section('내가 준비할 안건', `<ul style="margin:8px 0 0;padding-left:18px;">${mine.map((i) => `<li><b>${esc(i.title)}</b> — ${esc(ITEM_KINDS[i.kind].label)}${i.minutes ? ` · ${i.minutes}분` : ''}</li>`).join('')}</ul>`) : ''}
+${mine.length ? section('내가 책임자인 안건', mine.map((i) => `<div style="padding:8px 0;"><b>${esc(i.title)}</b> <span style="font-size:12px;color:#6d7478;">— ${esc(ITEM_KINDS[i.kind].label)}${i.minutes ? ` · ${i.minutes}분` : ''}</span>
+${i.prepNote ? `<div style="font-size:13px;margin-top:4px;padding:8px 10px;background:#fff5d9;"><b>회의 전 준비</b> ${esc(i.prepNote)}</div>` : ''}</div>`).join('')) : ''}
 ${toVote.length && member.type === 'core' ? section('결정할 안건', `<p style="margin:8px 0 0;font-size:14px;">${toVote.length}개 안건은 Core 임원의 결정이 필요합니다. 출석 과반 찬성으로 가결되며, 담당 목회자의 최종 승인으로 확정됩니다. 본인·가족 등과 이해관계가 있으면 <b>회피</b>를 골라 주세요.</p>`) : ''}
 ${section('오늘의 순서', `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${list || '<tr><td style="padding:10px 0;color:#6d7478;">안건 준비 중</td></tr>'}</table>`)}
 ${meeting.devotion ? `<p style="margin:16px 0 0;font-size:14px;"><b>묵상·기도</b> ${esc(meeting.devotion)}</p>` : ''}
@@ -75,7 +78,7 @@ export function resultMail(d, meeting, member, link) {
   const decided = items.filter((i) => i.outcome !== 'open');
   const tasks = d.tasks.filter((t) => t.meetingId === meeting.id);
   const mine = tasks.filter((t) => isMine(t, member));
-  const taskRow = (t) => `<li style="margin:4px 0;"><b>${esc(t.title)}</b> <span style="font-size:12px;color:#6d7478;">— ${esc(unitName(t.unit) || '담당 미정')}${t.helpers ? ' / 협력 ' + esc(t.helpers) : ''}${t.due ? ' · 기한 ' + esc(fmtDate(t.due)) : ''}</span></li>`;
+  const taskRow = (t) => `<li style="margin:4px 0;"><b>${esc(t.title)}</b> <span style="font-size:12px;color:#6d7478;">— ${esc(unitName(t.unit) || '담당 미정')}${t.helpers ? ' / 협력 ' + esc(t.helpers) : ''}${t.due ? ' · 기한 ' + esc(fmtDate(t.due)) : ''}</span>${t.why ? `<div style="font-size:12px;color:#6d7478;">${esc(t.why)}</div>` : ''}</li>`;
   const decRow = (i) => {
     const o = OUTCOMES[i.outcome];
     return `<div style="padding:10px 0;border-bottom:1px solid #e2e2de;">

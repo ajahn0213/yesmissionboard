@@ -1,5 +1,5 @@
 // 데이터 바꾸기 — 서버 전용 (관리자 ops, 임원 행동)
-import { normMember, normMeeting, normItem, normTask, normProposal, uid, tally, isMine, VOTES, TASK_STATUS, OUTCOMES, unresolvedFor, fmtDate } from './model';
+import { normMember, normMeeting, normItem, normTask, normProposal, uid, tally, isMine, VOTES, TASK_STATUS, OUTCOMES, unresolvedFor, fmtDate, ownerOf } from './model';
 
 const COLL = { members: normMember, meetings: normMeeting, items: normItem, tasks: normTask, proposals: normProposal };
 const now = () => new Date().toISOString();
@@ -61,7 +61,7 @@ export function applyAdminOp(d, op) {
         const voteLine = old.kind === 'decision' && Object.keys(old.votes || {}).length ? ' [투표했으나 결정되지 않음]' : '';
         const it = normItem({
           ...old, id: uid(), meetingId: mt.id, outcome: 'open', votes: {}, voteOpen: old.kind === 'decision', recusals: [],
-          decision: '', discussion: '', approvedAt: '',
+          decision: '', discussion: '', approvedAt: '', followupsAt: '',
           carriedFrom: old.id, carriedTo: '', firstMeetingId: old.firstMeetingId || old.meetingId, carryCount: (old.carryCount || 0) + 1,
           history: [old.history, prevLine + voteLine].filter(Boolean).join('\n').slice(-4000),
         });
@@ -130,6 +130,13 @@ export function applyMemberAction(d, me, a) {
       t.updatedAt = now(); t.updatedBy = me.name || me.title;
       return;
     }
+    case 'check': { // 논의 체크리스트: 책임자와 담당 목회자만 체크
+      const it = d.items.find((x) => x.id === a.itemId); if (!it) no('안건을 찾을 수 없습니다.');
+      if (ownerOf(d, it).member?.id !== me.id && !me.isPastor) no('이 안건의 책임자만 체크할 수 있어요.');
+      const c = it.checklist.find((x) => x.id === a.checkId); if (!c) no('항목을 찾을 수 없습니다.');
+      c.done = !!a.done;
+      return;
+    }
     case 'comment': {
       const it = d.items.find((x) => x.id === a.itemId); if (!it) no('안건을 찾을 수 없습니다.');
       const text = String(a.text || '').trim().slice(0, 1500); if (!text) no('내용을 적어 주세요.');
@@ -153,7 +160,7 @@ export function viewForMember(d, me) {
   return {
     me: { id: me.id, name: me.name, title: me.title, unit: me.unit, type: me.type, isPastor: me.isPastor },
     settings: { orgName: d.settings.orgName, pastorName: d.settings.pastorName },
-    members: d.members.filter((m) => m.active).map((m) => ({ id: m.id, name: m.name, title: m.title, unit: m.unit, type: m.type, isPastor: m.isPastor })),
+    members: d.members.filter((m) => m.active).map((m) => ({ id: m.id, name: m.name, title: m.title, unit: m.unit, type: m.type, isPastor: m.isPastor, active: true })),
     meetings: visibleMeetings,
     // 투표: 내 표만. 몇 대 몇·누가 무엇을 찍었는지·회피 사유는 담당 목회자 화면에만
     items: d.items.filter((i) => ids.has(i.meetingId)).map(({ votes, recusals, ...i }) => ({ ...i, myVote: votes[me.id]?.v || '' })),

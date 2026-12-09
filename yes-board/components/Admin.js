@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   UNITS, MEMBER_TYPES, ITEM_KINDS, MEETING_STATUS, OUTCOMES, TASK_STATUS, VOTES,
-  uid, tally, unitName, memberLabel, meetingWhen, itemsOf, fmtDate, unresolvedFor,
+  uid, tally, unitName, memberLabel, meetingWhen, itemsOf, fmtDate, unresolvedFor, ownerOf,
 } from '@/lib/model';
 import { Pill, KindPill, OutcomePill, VoteBar, dueLabel, Toast, todayStr } from './ui';
 
@@ -37,6 +37,15 @@ export default function Admin() {
     try { const j = await call('/api/admin/data', { ops: Array.isArray(list) ? list : [list] }); setDoc(j.doc); if (msg) say(msg); return true; }
     catch (e) { say(e.message); return false; }
   }, [say]);
+  // AI: 논의 체크리스트 / 후속 작업 — 시간이 좀 걸려서 진행 중 표시
+  const [aiBusy, setAiBusy] = useState({});
+  const ai = useCallback(async (kind, itemId, again) => {
+    const key = kind + itemId; setAiBusy((b) => ({ ...b, [key]: true }));
+    say(kind === 'checklist' ? 'AI가 논의 체크리스트를 만드는 중… (10~30초)' : 'AI가 책임자 후속 작업을 만드는 중… (10~30초)');
+    try { const j = await call('/api/admin/ai', { kind, itemId, again }); setDoc(j.doc); say(kind === 'checklist' ? '논의 체크리스트를 만들었어요' : '후속 작업을 책임자에게 배정했어요'); return true; }
+    catch (e) { say(e.message); return false; }
+    finally { setAiBusy((b) => { const n = { ...b }; delete n[key]; return n; }); }
+  }, [say]);
   const mail = useCallback(async (kind, meetingId, memberIds) => {
     try {
       const r = await call('/api/admin/mail', { kind, meetingId, memberIds });
@@ -66,7 +75,7 @@ export default function Admin() {
       </div></nav>
       <main className="board" style={{ paddingTop: 20 }}>
         {tab === 'home' && <Home doc={doc} flags={flags} goMeeting={goMeeting} setTab={setTab} ops={ops} />}
-        {tab === 'meetings' && <Meetings doc={doc} ops={ops} mail={mail} flags={flags} say={say} openId={openMeeting} setOpenId={setOpenMeeting} />}
+        {tab === 'meetings' && <Meetings doc={doc} ops={ops} mail={mail} ai={ai} aiBusy={aiBusy} flags={flags} say={say} openId={openMeeting} setOpenId={setOpenMeeting} />}
         {tab === 'tasks' && <Tasks doc={doc} ops={ops} />}
         {tab === 'decisions' && <Decisions doc={doc} ops={ops} goMeeting={goMeeting} />}
         {tab === 'proposals' && <Proposals doc={doc} ops={ops} />}
@@ -152,7 +161,7 @@ function Home({ doc, flags, goMeeting, setTab, ops }) {
 }
 
 /* ================= 회의 */
-function Meetings({ doc, ops, mail, flags, say, openId, setOpenId }) {
+function Meetings({ doc, ops, mail, ai, aiBusy, flags, say, openId, setOpenId }) {
   const list = [...doc.meetings].sort((a, b) => {
     const rank = (m) => (m.status === 'closed' ? 1 : 0);
     return rank(a) - rank(b) || (b.date || '9999').localeCompare(a.date || '9999');
@@ -182,12 +191,12 @@ function Meetings({ doc, ops, mail, flags, say, openId, setOpenId }) {
           </button>
         ))}
       </aside>
-      {cur ? <MeetingDetail key={cur.id} doc={doc} m={cur} ops={ops} mail={mail} flags={flags} say={say} onDeleted={() => setOpenId('')} /> : <p className="muted">회의를 만들어 주세요.</p>}
+      {cur ? <MeetingDetail key={cur.id} doc={doc} m={cur} ops={ops} mail={mail} ai={ai} aiBusy={aiBusy} flags={flags} say={say} onDeleted={() => setOpenId('')} /> : <p className="muted">회의를 만들어 주세요.</p>}
     </div>
   );
 }
 
-function MeetingDetail({ doc, m, ops, mail, flags, say, onDeleted }) {
+function MeetingDetail({ doc, m, ops, mail, ai, aiBusy, flags, say, onDeleted }) {
   const [f, setF] = useState(m);
   const [importing, setImporting] = useState(false);
   useEffect(() => setF(m), [m]);
@@ -258,7 +267,7 @@ function MeetingDetail({ doc, m, ops, mail, flags, say, onDeleted }) {
 
       {m.status !== 'closed' && <CarryBanner doc={doc} m={m} ops={ops} />}
       <div className="row"><h3 className="grow" style={{ fontSize: 20, fontWeight: 800 }}>안건 {items.length}개 · {total}분</h3><button className="btn small primary" onClick={addItem}>+ 안건</button></div>
-      {items.map((it, i) => <ItemCard key={it.id} doc={doc} it={it} ops={ops} onUp={() => move(i, -1)} onDown={() => move(i, 1)} first={i === 0} last={i === items.length - 1} />)}
+      {items.map((it, i) => <ItemCard key={it.id} doc={doc} it={it} ops={ops} ai={ai} aiBusy={aiBusy} flags={flags} onUp={() => move(i, -1)} onDown={() => move(i, 1)} first={i === 0} last={i === items.length - 1} />)}
 
       <section className="panel">
         <div className="row"><h3 className="grow">안건과 따로 정한 할 일</h3></div>
@@ -280,7 +289,7 @@ function MeetingDetail({ doc, m, ops, mail, flags, say, onDeleted }) {
   );
 }
 
-function ItemCard({ doc, it, ops, onUp, onDown, first, last }) {
+function ItemCard({ doc, it, ops, ai, aiBusy = {}, flags = {}, onUp, onDown, first, last }) {
   const [edit, setEdit] = useState(it.title === '새 안건');
   const [f, setF] = useState(it);
   useEffect(() => setF(it), [it]);
@@ -291,8 +300,20 @@ function ItemCard({ doc, it, ops, onUp, onDown, first, last }) {
   const comments = doc.comments.filter((c) => c.itemId === it.id);
   const mStatus = doc.meetings.find((x) => x.id === it.meetingId)?.status;
   const [rec, setRec] = useState(() => ['live', 'done', 'closed'].includes(mStatus) || !!(it.discussion || it.decision || tasks.length || comments.length || it.outcome !== 'open'));
-  const save = async () => { if (await ops({ type: 'upsert', coll: 'items', item: f })) setEdit(false); };
-  const outcome = (o) => ops({ type: 'outcome', itemId: it.id, outcome: o, decision: f.decision }, o === 'approved' ? '최종 승인했어요' : '결과를 기록했어요');
+  const owner = ownerOf(doc, it);
+  const canAi = flags.ai && it.kind !== 'report';
+  // 저장하면: 체크리스트가 아직 없으면 AI가 바로 만들어 줌
+  const save = async () => {
+    if (!(await ops({ type: 'upsert', coll: 'items', item: f }))) return;
+    setEdit(false);
+    if (canAi && f.kind !== 'report' && !it.checklist.length && f.title.trim() && f.title !== '새 안건') ai('checklist', it.id);
+  };
+  // 논의가 끝나면(가결·승인·논의 완료): 책임자 후속 작업을 AI가 만들어 배정
+  const outcome = async (o) => {
+    const ok = await ops({ type: 'outcome', itemId: it.id, outcome: o, decision: f.decision }, o === 'approved' ? '최종 승인했어요' : '결과를 기록했어요');
+    if (ok && canAi && ['passed', 'approved', 'noted'].includes(o) && !it.followupsAt) ai('followups', it.id);
+  };
+  const aiTasks = tasks.filter((x) => x.ai);
 
   return (
     <article className={'agenda-item k-' + it.kind}>
@@ -312,12 +333,17 @@ function ItemCard({ doc, it, ops, onUp, onDown, first, last }) {
         {(it.objective || it.keyResults) && <p className="small"><b>목표</b> {it.objective}{it.keyResults && <><br /><b>핵심 결과</b> {it.keyResults}</>}</p>}
         {it.support && <p className="small"><b>필요한 지원</b> {it.support}</p>}
         {it.link && <a className="small" href={it.link} target="_blank" rel="noreferrer">참고 자료 ↗</a>}
+        {it.kind !== 'report' && <p className="small" style={{ margin: 0 }}><b>책임자</b> {owner.member ? <>{memberLabel(owner.member)}{owner.auto && <span className="muted"> (주관 국·공동체장 — 편집에서 바꿀 수 있어요)</span>}</> : <span className="t-red">아직 없어요 — 편집에서 정해 주세요</span>}</p>}
       </> : (
         <div style={{ display: 'grid', gap: 10 }}>
           <label className="field">안건명<input value={f.title} onChange={(e) => set('title', e.target.value)} /></label>
           <div className="grid2">
             <label className="field">유형<select value={f.kind} onChange={(e) => set('kind', e.target.value)}>{Object.entries(ITEM_KINDS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></label>
             <label className="field">주관<select value={f.unit} onChange={(e) => set('unit', e.target.value)}><option value="">—</option>{UNITS.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></label>
+            <label className="field">책임자 <span className="muted" style={{ fontWeight: 400 }}>(결정 뒤 할 일을 받는 사람)</span><select value={f.ownerId} onChange={(e) => set('ownerId', e.target.value)}>
+              <option value="">{(() => { const a = ownerOf(doc, { ...f, ownerId: '' }).member; return a ? `자동 — ${memberLabel(a)}` : '— 정하지 않음'; })()}</option>
+              {doc.members.filter((m) => m.active).map((m) => <option key={m.id} value={m.id}>{memberLabel(m)}</option>)}
+            </select></label>
             <label className="field">발표·제안자<input value={f.presenter} onChange={(e) => set('presenter', e.target.value)} /></label>
             <label className="field">시간(분)<input type="number" min="0" max="180" value={f.minutes} onChange={(e) => set('minutes', e.target.value)} /></label>
           </div>
@@ -331,6 +357,8 @@ function ItemCard({ doc, it, ops, onUp, onDown, first, last }) {
           <div className="row"><button className="btn small primary" onClick={save}>저장</button><span className="grow" /><button className="btn small ghost danger" onClick={() => { if (confirm('이 안건을 지울까요?')) ops({ type: 'delete', coll: 'items', id: it.id }, '지웠습니다'); }}>안건 삭제</button></div>
         </div>
       )}
+
+      {it.kind !== 'report' && <Checklist it={it} ops={ops} ai={ai} busy={aiBusy['checklist' + it.id]} canAi={canAi} />}
 
       {it.kind === 'decision' && (
         <div className="panel" style={{ background: 'var(--tint)', borderColor: 'transparent' }}>
@@ -382,12 +410,45 @@ function ItemCard({ doc, it, ops, onUp, onDown, first, last }) {
       {comments.length > 0 && <div style={{ display: 'grid', gap: 6 }}>{comments.map((c) => <div key={c.id} className="comment"><b>{c.name}</b> <span className="small muted">{new Date(c.at).toLocaleDateString('ko-KR')}</span><br />{c.text} <button className="link small" onClick={() => ops({ type: 'deleteComment', id: c.id }, '')}>지우기</button></div>)}</div>}
 
       <div style={{ display: 'grid', gap: 6 }}>
-        <b className="small">이 안건의 할 일</b>
+        <div className="row"><b className="small grow">이 안건의 할 일{owner.member && <span className="muted" style={{ fontWeight: 400 }}> · 책임자 {memberLabel(owner.member)}</span>}</b>
+          {canAi && ['passed', 'approved', 'noted'].includes(it.outcome) && <button className="btn small" disabled={aiBusy['followups' + it.id]} onClick={() => { if (!aiTasks.length || confirm('AI 후속 작업을 한 번 더 만들까요? (지금 있는 할 일은 그대로 두고 추가돼요)')) ai('followups', it.id, true); }}>{aiBusy['followups' + it.id] ? 'AI가 만드는 중…' : aiTasks.length ? '✨ 후속 작업 다시 제안' : '✨ AI 후속 작업 만들기'}</button>}
+        </div>
+        {!owner.member && aiTasks.length > 0 && <p className="small t-red">책임자가 없어서 AI 할 일이 아무에게도 배정되지 않았어요. 위 ‘편집’에서 책임자를 정해 주세요.</p>}
+        {aiBusy['followups' + it.id] && <p className="small muted">✨ 결정 내용을 보고 책임자가 할 일을 만드는 중이에요…</p>}
         <TaskList doc={doc} tasks={tasks} ops={ops} />
         <AddTask doc={doc} base={{ meetingId: it.meetingId, itemId: it.id, unit: it.unit }} ops={ops} />
       </div>
       </>)}
     </article>
+  );
+}
+
+/* ================= 논의 체크리스트 */
+function Checklist({ it, ops, ai, busy, canAi }) {
+  const [add, setAdd] = useState('');
+  const put = (checklist, msg = '') => ops({ type: 'upsert', coll: 'items', item: { ...it, checklist } }, msg);
+  const done = it.checklist.filter((c) => c.done).length;
+  return (
+    <div className="checklist">
+      <div className="row">
+        <b className="grow">이 안건에서 정할 것 {it.checklist.length > 0 && <span className="muted" style={{ fontWeight: 400 }}>· {done}/{it.checklist.length}</span>}</b>
+        {canAi && <button className="btn small" disabled={busy} onClick={() => { if (!it.checklist.length || confirm('지금 체크리스트를 지우고 AI가 새로 만들까요?')) ai('checklist', it.id); }}>{busy ? 'AI가 만드는 중…' : it.checklist.length ? '✨ 다시 만들기' : '✨ AI로 만들기'}</button>}
+      </div>
+      {busy && <p className="small muted" style={{ margin: 0 }}>✨ 안건 내용을 읽고 회의에서 정해야 할 것들을 뽑는 중이에요…</p>}
+      {!busy && !it.checklist.length && <p className="small muted" style={{ margin: 0 }}>{canAi ? '안건 내용(현황·목표)을 적고 저장하면 AI가 자동으로 만들어요.' : '회의에서 정할 것을 직접 적어 두세요.'}</p>}
+      {it.checklist.map((c) => (
+        <div key={c.id} className="ck-row">
+          <label className="check"><input type="checkbox" checked={c.done} onChange={(e) => put(it.checklist.map((x) => (x.id === c.id ? { ...x, done: e.target.checked } : x)))} />
+            <span><span style={c.done ? { textDecoration: 'line-through', color: 'var(--muted)' } : null}>{c.text}</span>{c.why && <span className="small muted" style={{ display: 'block', fontWeight: 400 }}>{c.why}</span>}</span></label>
+          <button className="link small" aria-label="항목 지우기" onClick={() => put(it.checklist.filter((x) => x.id !== c.id))}>×</button>
+        </div>
+      ))}
+      {it.prepNote && <p className="small" style={{ margin: 0, padding: '8px 10px', background: '#fff5d9' }}><b>책임자가 회의 전 준비할 것</b> {it.prepNote}</p>}
+      <div className="row">
+        <input className="grow" value={add} onChange={(e) => setAdd(e.target.value)} placeholder="직접 추가 (예: 예산 상한은?)" onKeyDown={(e) => { if (e.key === 'Enter' && add.trim()) { put([...it.checklist, { id: uid(), text: add.trim(), why: '', done: false }]); setAdd(''); } }} style={{ minWidth: 0 }} />
+        <button className="btn small" disabled={!add.trim()} onClick={() => { put([...it.checklist, { id: uid(), text: add.trim(), why: '', done: false }]); setAdd(''); }}>추가</button>
+      </div>
+    </div>
   );
 }
 
@@ -401,7 +462,8 @@ function TaskList({ doc, tasks, ops, showMeeting }) {
         <div key={t.id} className={'task' + (t.status === 'done' ? ' done' : '')}>
           <button className="chk" aria-label={t.status === 'done' ? '완료 취소' : '완료'} onClick={() => ops({ type: 'upsert', coll: 'tasks', item: { ...t, status: t.status === 'done' ? 'todo' : 'done', updatedBy: '담당 목회자', updatedAt: new Date().toISOString() } }, '')}>{t.status === 'done' ? '✓' : ''}</button>
           <div style={{ display: 'grid', gap: 2 }}>
-            <span className="title">{t.title}</span>
+            <span className="title">{t.ai && <span className="ai-tag" title="AI가 제안한 후속 작업 — 필요 없으면 지우거나 고쳐 주세요">✨ AI</span>}{t.title}</span>
+            {t.why && <span className="small muted">{t.why}</span>}
             <span className="small muted">{unitName(t.unit) || '담당 미정'}{t.assignees.length ? ' · ' + t.assignees.map((id) => memberLabel(doc.members.find((m) => m.id === id))).join(', ') : ''}{t.helpers ? ` · 협력 ${t.helpers}` : ''}{showMeeting && t.meetingId ? ` · ${doc.meetings.find((m) => m.id === t.meetingId)?.title || ''}` : ''}</span>
             {t.note && <span className="small">💬 {t.note}{t.updatedBy ? <span className="muted"> — {t.updatedBy}</span> : null}</span>}
           </div>
@@ -656,7 +718,7 @@ function Settings({ doc, ops, flags }) {
         <h3>연결 상태</h3>
         <p className="small">메일 (Gmail): {flags.mail ? <b className="t-green">연결됨</b> : <b className="t-red">없음 — GMAIL_USER, GMAIL_APP_PASSWORD</b>}</p>
         <p className="small">자동 발송 (Vercel Cron): {flags.cron ? <b className="t-green">켜짐</b> : <b className="t-red">없음 — CRON_SECRET</b>}</p>
-        <p className="small">회의록 자동 정리 (Claude): {flags.ai ? <b className="t-green">켜짐</b> : <b className="t-muted">없음 — ANTHROPIC_API_KEY (선택)</b>}</p>
+        <p className="small">AI (회의록 정리 · 논의 체크리스트 · 후속 작업): {flags.ai ? <b className="t-green">켜짐</b> : <b className="t-muted">없음 — ANTHROPIC_API_KEY (선택)</b>}</p>
       </section>
       <section className="panel">
         <h3>최근 보낸 메일</h3>

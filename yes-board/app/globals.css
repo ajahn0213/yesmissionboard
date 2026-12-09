@@ -298,3 +298,9 @@ textarea.mini-input { min-height: 80px; padding: 8px 10px; line-height: 1.55; }
 .login { max-width: 380px; margin: 12vh auto; padding: 0 20px; display: grid; gap: 16px; }
 .check { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; font-weight: 500; cursor: pointer; line-height: 1.5; }
 .check input { width: 20px; height: 20px; margin: 2px 0 0; flex: 0 0 20px; accent-color: var(--ink); }
+
+/* AI 체크리스트 */
+.checklist { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--line, #e3e3df); background: #fff; }
+.ck-row { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; }
+.ck-row .check { font-size: 14px; }
+.ai-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; margin-right: 6px; background: #efe9ff; color: #5b3fc4; vertical-align: 1px; }

@@ -162,6 +162,11 @@ export function normItem(i) {
     firstMeetingId: s(i?.firstMeetingId, 20),
     carryCount: Math.max(0, Math.min(99, Number(i?.carryCount) || 0)),
     history: s(i?.history, 4000),
+    // 책임자 + AI 체크리스트·후속 작업
+    ownerId: s(i?.ownerId, 20),
+    checklist: (Array.isArray(i?.checklist) ? i.checklist : []).slice(0, 12).map((c) => ({ id: s(c?.id, 12) || uid(), text: s(c?.text, 300), why: s(c?.why, 300), done: !!c?.done })).filter((c) => c.text),
+    prepNote: s(i?.prepNote, 600),     // 회의 전에 채워야 할 정보 (AI)
+    followupsAt: s(i?.followupsAt, 40),
   };
 }
 
@@ -180,6 +185,8 @@ export function normTask(t) {
     updatedAt: s(t?.updatedAt, 40) || new Date().toISOString(),
     updatedBy: s(t?.updatedBy, 40),
     remindedFor: s(t?.remindedFor, 12),
+    ai: !!t?.ai,
+    why: s(t?.why, 300),
   };
 }
 
@@ -278,4 +285,12 @@ export function unresolvedFor(doc, meetingId) {
     .filter((i) => i.kind !== 'report' && ['open', 'held'].includes(i.outcome) && !i.carriedTo && !already.has(i.id))
     .filter((i) => { const m = doc.meetings.find((x) => x.id === i.meetingId); return m && past(m); })
     .sort((a, b) => (doc.meetings.find((m) => m.id === a.meetingId)?.date || '').localeCompare(doc.meetings.find((m) => m.id === b.meetingId)?.date || ''));
+}
+
+// ---------- 책임자: 정해 두지 않았으면 그 국·공동체의 Core 임원
+export function ownerOf(doc, item) {
+  const m = item.ownerId && doc.members.find((x) => x.id === item.ownerId && x.active);
+  if (m) return { member: m, auto: false };
+  const u = item.unit && (doc.members.find((x) => x.active && x.unit === item.unit && x.type === 'core') || doc.members.find((x) => x.active && x.unit === item.unit));
+  return u ? { member: u, auto: true } : { member: null, auto: false };
 }

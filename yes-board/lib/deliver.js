@@ -4,6 +4,7 @@ import { randomToken, sha, encrypt, decrypt } from './secure';
 import { agendaMail, resultMail, linkMail, reminderMail, sendMail, mailReady } from './mail';
 import { isMine } from './model';
 import { applyAdminOp } from './ops';
+import { runForMeeting } from './aiRun';
 
 const okEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e || '');
 export const memberToken = (m) => (m.linkEnc ? decrypt(m.linkEnc) : null);
@@ -30,6 +31,10 @@ export async function deliver({ kind, meetingId, memberIds, appUrl, auto = false
   // 아젠다를 보낼 때, 지난 회의에서 결정되지 않은 안건을 이 회의로 먼저 올림
   if (kind === 'agenda' && meetingId && d.meetings.some((m) => m.id === meetingId)) {
     d = await updateDoc((x) => { applyAdminOp(x, { type: 'carryOver', meetingId }); return x; });
+  }
+  // AI: 아젠다 전에는 논의 체크리스트, 결과 메일 전에는 책임자 후속 작업 (실패해도 메일은 보냄)
+  if (meetingId && (kind === 'agenda' || kind === 'result')) {
+    try { if (await runForMeeting(meetingId, kind === 'agenda' ? 'checklist' : 'followups')) d = await getDoc(); } catch (e) { console.error('[ai]', e.message); }
   }
   const meeting = meetingId ? d.meetings.find((m) => m.id === meetingId) : null;
   if (kind !== 'link' && !meeting) throw new Error('회의를 찾을 수 없습니다.');
