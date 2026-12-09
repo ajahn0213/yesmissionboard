@@ -278,13 +278,22 @@ export function unresolvedFor(doc, meetingId) {
   const target = doc.meetings.find((m) => m.id === meetingId);
   if (!target) return [];
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const cut = target.date || today;
   const already = new Set(doc.items.filter((i) => i.meetingId === meetingId).map((i) => i.carriedFrom).filter(Boolean));
-  const past = (m) => m.id !== meetingId && (m.status === 'done' || m.status === 'closed' || (m.date && m.date < cut));
+  // 넘겨줄 회의: 이 회의보다 앞선 회의 중 끝났거나(정리 완료·결과 보냄) 날짜가 이미 지난 회의
+  const before = (m) => !(target.date && m.date && m.date >= target.date);
+  const past = (m) => m.id !== meetingId && before(m) && (m.status === 'done' || m.status === 'closed' || (m.date && m.date < today));
   return doc.items
     .filter((i) => i.kind !== 'report' && ['open', 'held'].includes(i.outcome) && !i.carriedTo && !already.has(i.id))
     .filter((i) => { const m = doc.meetings.find((x) => x.id === i.meetingId); return m && past(m); })
     .sort((a, b) => (doc.meetings.find((m) => m.id === a.meetingId)?.date || '').localeCompare(doc.meetings.find((m) => m.id === b.meetingId)?.date || ''));
+}
+
+// ---------- 다음 회의: 끝나지 않은 회의 중 오늘 이후 가장 가까운 것 (날짜 없으면 맨 뒤)
+export function nextMeeting(doc) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  return doc.meetings
+    .filter((m) => !['done', 'closed'].includes(m.status) && (!m.date || m.date >= today))
+    .sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'))[0] || null;
 }
 
 // ---------- 책임자: 정해 두지 않았으면 그 국·공동체의 Core 임원

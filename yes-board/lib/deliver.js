@@ -3,7 +3,7 @@ import { updateDoc, getDoc } from './store';
 import { randomToken, sha, encrypt, decrypt } from './secure';
 import { agendaMail, resultMail, linkMail, reminderMail, sendMail, mailReady } from './mail';
 import { isMine } from './model';
-import { applyAdminOp } from './ops';
+import { applyAdminOp, autoCarry } from './ops';
 import { runForMeeting } from './aiRun';
 
 const okEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e || '');
@@ -53,7 +53,7 @@ export async function deliver({ kind, meetingId, memberIds, appUrl, auto = false
   await updateDoc((x) => {
     const mt = meetingId && x.meetings.find((m) => m.id === meetingId);
     if (mt && sent.length && kind === 'agenda') { mt.agendaSentAt = new Date().toISOString(); if (mt.status === 'draft') mt.status = 'planned'; }
-    if (mt && sent.length && kind === 'result') { mt.resultSentAt = new Date().toISOString(); if (mt.status !== 'closed') mt.status = 'closed'; }
+    if (mt && sent.length && kind === 'result') { mt.resultSentAt = new Date().toISOString(); if (mt.status !== 'closed') mt.status = 'closed'; autoCarry(x); }
     x.mailLog.push({ at: new Date().toISOString(), kind, meetingId: meetingId || '', sent: sent.length, failed: failed.length, auto });
     return x;
   });

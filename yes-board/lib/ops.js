@@ -1,5 +1,5 @@
 // 데이터 바꾸기 — 서버 전용 (관리자 ops, 임원 행동)
-import { normMember, normMeeting, normItem, normTask, normProposal, uid, tally, isMine, VOTES, TASK_STATUS, OUTCOMES, unresolvedFor, fmtDate, ownerOf } from './model';
+import { normMember, normMeeting, normItem, normTask, normProposal, uid, tally, isMine, VOTES, TASK_STATUS, OUTCOMES, unresolvedFor, fmtDate, ownerOf, nextMeeting } from './model';
 
 const COLL = { members: normMember, meetings: normMeeting, items: normItem, tasks: normTask, proposals: normProposal };
 const now = () => new Date().toISOString();
@@ -60,7 +60,7 @@ export function applyAdminOp(d, op) {
           (old.discussion ? ` — ${old.discussion}` : '') + (old.decision ? ` (정리: ${old.decision})` : '');
         const voteLine = old.kind === 'decision' && Object.keys(old.votes || {}).length ? ' [투표했으나 결정되지 않음]' : '';
         const it = normItem({
-          ...old, id: uid(), meetingId: mt.id, outcome: 'open', votes: {}, voteOpen: old.kind === 'decision', recusals: [],
+          ...old, id: uid(), meetingId: mt.id, outcome: 'open', votes: {}, voteOpen: false, recusals: [],
           decision: '', discussion: '', approvedAt: '', followupsAt: '',
           carriedFrom: old.id, carriedTo: '', firstMeetingId: old.firstMeetingId || old.meetingId, carryCount: (old.carryCount || 0) + 1,
           history: [old.history, prevLine + voteLine].filter(Boolean).join('\n').slice(-4000),
@@ -72,6 +72,25 @@ export function applyAdminOp(d, op) {
       }
       const ordered = [...list.slice(0, at), ...added, ...list.slice(at)];
       ordered.forEach((x, k) => { x.order = k; });
+      return;
+    }
+    case 'pullCarried': { // 새 회의로: 아직 시작 안 한 다른 회의에 넘어가 있던(손대지 않은) 안건을 가져옴
+      const mt = d.meetings.find((x) => x.id === op.meetingId); if (!mt) no('회의를 찾을 수 없습니다.');
+      const from = new Set(d.meetings.filter((x) => x.id !== mt.id && ['draft', 'planned'].includes(x.status) && !x.agendaSentAt && (!x.date || !mt.date || x.date < mt.date)).map((x) => x.id));
+      const moving = d.items.filter((i) => from.has(i.meetingId) && i.carriedFrom && i.outcome === 'open' && !Object.keys(i.votes || {}).length && !i.discussion && !i.decision);
+      if (!moving.length) return;
+      const list = d.items.filter((x) => x.meetingId === mt.id).sort((a, b) => a.order - b.order);
+      let at = list.findIndex((x) => /클로징|결정 및 액션/.test(x.title)); if (at < 0) at = list.length;
+      moving.forEach((i) => { i.meetingId = mt.id; d.tasks.forEach((tk) => { if (tk.itemId === i.id) tk.meetingId = mt.id; }); });
+      [...list.slice(0, at), ...moving, ...list.slice(at)].forEach((x, k) => { x.order = k; });
+      return;
+    }
+    case 'uncarry': { // 넘어온 안건을 이번 회의에서 빼고, 다음에도 안 올림
+      const it = d.items.find((x) => x.id === op.itemId); if (!it || !it.carriedFrom) no('넘어온 안건이 아닙니다.');
+      const src = d.items.find((x) => x.id === it.carriedFrom);
+      d.tasks.forEach((tk) => { if (tk.itemId === it.id) tk.itemId = src ? src.id : ''; });
+      if (src) src.carriedTo = 'stop';
+      d.items = d.items.filter((x) => x.id !== it.id);
       return;
     }
     case 'dropCarry': { // 더 이상 다음 회의로 넘기지 않기
@@ -172,4 +191,12 @@ export function viewForMember(d, me) {
 
 export function stripSecrets(d) {
   return { ...d, members: d.members.map(({ linkHash, linkEnc, ...m }) => ({ ...m, hasLink: !!linkHash })) };
+}
+
+// 결정되지 않은 안건은 다음 회의로 자동으로 (관리 화면을 열거나 저장할 때마다 확인)
+export function autoCarry(d) {
+  const nx = nextMeeting(d);
+  if (!nx || !unresolvedFor(d, nx.id).length) return false;
+  applyAdminOp(d, { type: 'carryOver', meetingId: nx.id });
+  return true;
 }

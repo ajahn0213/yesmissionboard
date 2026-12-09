@@ -2,9 +2,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   UNITS, MEMBER_TYPES, ITEM_KINDS, MEETING_STATUS, OUTCOMES, TASK_STATUS, VOTES,
-  uid, tally, unitName, memberLabel, meetingWhen, itemsOf, fmtDate, unresolvedFor, ownerOf,
+  uid, tally, unitName, memberLabel, meetingWhen, itemsOf, fmtDate, fmtTime, unresolvedFor, ownerOf,
 } from '@/lib/model';
 import { Pill, KindPill, OutcomePill, VoteBar, dueLabel, Toast, todayStr } from './ui';
+
+// 새 회의 날짜: 지난 회의와 같은 요일로, 오늘 이후·지난 회의 1주 뒤 이후 첫 날
+function nextDate(doc) {
+  const la = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const last = doc.meetings.map((m) => m.date).filter(Boolean).sort().pop();
+  const d = new Date((last || la) + 'T12:00:00Z');
+  const min = new Date(la + 'T12:00:00Z');
+  do d.setUTCDate(d.getUTCDate() + 7); while (d < min);
+  return d.toISOString().slice(0, 10);
+}
 
 const H = { 'content-type': 'application/json', 'x-yes-board': '1' };
 async function call(url, body, method = 'POST') {
@@ -168,14 +178,18 @@ function Meetings({ doc, ops, mail, ai, aiBusy, flags, say, openId, setOpenId })
   });
   const cur = doc.meetings.find((m) => m.id === openId) || list[0];
   async function create() {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const waiting = doc.meetings.find((x) => ['draft', 'planned'].includes(x.status) && (!x.date || x.date >= today));
+    if (waiting && !confirm(`아직 시작하지 않은 다음 회의가 있어요: ${fmtDate(waiting.date) || '날짜 미정'} ${waiting.title}\n\n그 회의를 쓰려면 ‘취소’, 새로 만들려면 ‘확인’을 눌러 주세요.\n(새로 만들면 넘어와 있던 안건은 새 회의로 옮겨져요)`)) { setOpenId(waiting.id); return; }
     const id = uid();
-    if (await ops({ type: 'upsert', coll: 'meetings', item: { id, title: '임원단 정기회의', time: doc.settings.defaultTime, place: doc.settings.defaultPlace, status: 'draft' } }, '새 회의를 만들었어요')) {
+    if (await ops({ type: 'upsert', coll: 'meetings', item: { id, title: '임원단 정기회의', date: nextDate(doc), time: doc.settings.defaultTime, place: doc.settings.defaultPlace, status: 'draft' } }, '새 회의를 만들었어요')) {
       // 매뉴얼 3.2 기본 순서
       await ops([
         { type: 'upsert', coll: 'items', item: { id: uid(), meetingId: id, order: 0, title: '묵상과 기도', kind: 'report', unit: 'pastor', minutes: 10 } },
         { type: 'upsert', coll: 'items', item: { id: uid(), meetingId: id, order: 1, title: 'Narrative 보고서 리뷰 (각 국·공동체)', kind: 'report', unit: 'all', minutes: 15 } },
         { type: 'upsert', coll: 'items', item: { id: uid(), meetingId: id, order: 9, title: '결정 및 액션 플랜 정리 · 클로징 기도', kind: 'report', unit: 'pastor', minutes: 10 } },
         { type: 'carryOver', meetingId: id },
+        { type: 'pullCarried', meetingId: id },
       ], '');
       setOpenId(id);
     }
@@ -186,8 +200,8 @@ function Meetings({ doc, ops, mail, ai, aiBusy, flags, say, openId, setOpenId })
         <button className="btn small primary" onClick={create}>+ 새 회의</button>
         {list.map((m) => (
           <button key={m.id} className="meeting-card" aria-current={cur?.id === m.id} onClick={() => setOpenId(m.id)}>
-            <span className="small muted">{meetingWhen(m) || '날짜 미정'} · {MEETING_STATUS[m.status]}</span>
-            <b>{m.title}</b>
+            <span className="small"><b>{fmtDate(m.date) || '날짜 미정'}</b> <span className="muted">· {MEETING_STATUS[m.status]}</span></span>
+            <span className="small muted">{m.title}{(() => { const n = doc.items.filter((i) => i.meetingId === m.id && i.kind !== 'report' && i.outcome === 'open').length; return n && m.status !== 'closed' ? ` · 남은 안건 ${n}` : ''; })()}</span>
           </button>
         ))}
       </aside>
@@ -216,81 +230,114 @@ function MeetingDetail({ doc, m, ops, mail, ai, aiBusy, flags, say, onDeleted })
   const move = (i, dir) => { const ids = items.map((x) => x.id); const j = i + dir; if (j < 0 || j >= ids.length) return; [ids[i], ids[j]] = [ids[j], ids[i]]; ops({ type: 'reorder', ids }, ''); };
   const addItem = () => ops({ type: 'upsert', coll: 'items', item: { id: uid(), meetingId: m.id, order: items.length, title: '새 안건', kind: 'discussion', minutes: 10 } }, '안건을 추가했어요');
 
+  const [info, setInfo] = useState(!m.date);
+  const [allOpen, setAllOpen] = useState(null);
+  const setStatus = (st, msg) => ops({ type: 'upsert', coll: 'meetings', item: { ...m, status: st } }, msg);
+  const openCount = items.filter((i) => i.kind !== 'report' && i.outcome === 'open').length;
+  const carried = items.filter((i) => i.carriedFrom).length;
+  const voting = items.filter((i) => i.voteOpen && i.outcome === 'open').length;
+  const STEPS = [['draft', '준비'], ['planned', '임원 공개'], ['live', '회의 중'], ['done', '마침'], ['closed', '결과 보냄']];
+  const stepAt = STEPS.findIndex(([k]) => k === m.status);
+
   return (
-    <div style={{ display: 'grid', gap: 16 }}>
+    <div style={{ display: 'grid', gap: 14 }}>
       <section className="panel ink">
-        <div className="row">
-          <Pill tone={m.status === 'closed' ? 'green' : m.status === 'draft' ? 'muted' : 'blue'}>{MEETING_STATUS[m.status]}</Pill>
-          {m.agendaSentAt && <span className="small muted">아젠다 보냄 {new Date(m.agendaSentAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>}
-          {m.resultSentAt && <span className="small muted">· 결과 보냄 {new Date(m.resultSentAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>}
-          <span className="grow" />
-          {m.notionUrl && <a className="small" href={m.notionUrl} target="_blank" rel="noreferrer">노션 기록 ↗</a>}
+        <div className="row" style={{ alignItems: 'flex-start' }}>
+          <div className="grow" style={{ display: 'grid', gap: 4 }}>
+            <h2 style={{ fontSize: 24, fontWeight: 800, margin: 0 }}>{fmtDate(m.date) || '날짜 미정'} {m.title}</h2>
+            <span className="muted">{[fmtTime(m.time), m.place].filter(Boolean).join(' · ')}{m.notionUrl && <> · <a href={m.notionUrl} target="_blank" rel="noreferrer">노션 ↗</a></>}</span>
+          </div>
+          <button className="btn small" onClick={() => setInfo((x) => !x)}>{info ? '닫기' : '회의 정보 수정'}</button>
         </div>
-        <label className="field">회의 이름<input value={f.title} onChange={(e) => set('title', e.target.value)} /></label>
-        <div className="grid2">
-          <label className="field">날짜<input type="date" value={f.date} onChange={(e) => set('date', e.target.value)} /></label>
-          <label className="field">시간<input type="time" value={f.time} onChange={(e) => set('time', e.target.value)} /></label>
-          <label className="field">장소<input value={f.place} onChange={(e) => set('place', e.target.value)} placeholder="예: KDC 회의실 / Zoom" /></label>
-          <label className="field">상태<select value={f.status} onChange={(e) => set('status', e.target.value)}>{Object.entries(MEETING_STATUS).map(([k, v]) => <option key={k} value={k}>{v}{k === 'draft' ? ' (임원에게 안 보임)' : ''}</option>)}</select></label>
+
+        <ol className="steps" aria-label="회의 진행 단계">
+          {STEPS.map(([k, label], n) => <li key={k} className={n < stepAt ? 'done' : n === stepAt ? 'now' : ''}>{label}</li>)}
+        </ol>
+
+        <div className="next-step">
+          {m.status === 'draft' && <>
+            <span className="grow">안건을 정리한 뒤 임원에게 공개하세요. 아젠다 메일을 보내면 자동으로 공개돼요.</span>
+            <button className="btn small" onClick={() => setStatus('planned', '임원에게 공개했어요')}>임원에게만 공개</button>
+            <button className="btn small primary" disabled={!flags.mail || !items.length} onClick={() => { if (confirm(`${withEmail}명에게 아젠다 메일을 보낼까요? (보내면 임원에게 공개됩니다)`)) mail('agenda', m.id); }}>아젠다 메일 보내기</button>
+          </>}
+          {m.status === 'planned' && <>
+            <span className="grow">{m.agendaSentAt ? `아젠다를 보냈어요 (${new Date(m.agendaSentAt).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })}).` : '임원에게 공개됐어요.'} 회의가 시작되면 눌러 주세요.</span>
+            {!m.agendaSentAt && <button className="btn small" disabled={!flags.mail} onClick={() => { if (confirm(`${withEmail}명에게 아젠다 메일을 보낼까요?`)) mail('agenda', m.id); }}>아젠다 메일 보내기</button>}
+            <button className="btn small primary" onClick={() => { setStatus('live', '회의를 시작했어요'); setAllOpen(true); }}>▶ 회의 시작</button>
+          </>}
+          {m.status === 'live' && <>
+            <span className="grow">회의 중 · 남은 안건 {openCount}개{voting ? ` · 투표 진행 ${voting}개` : ''}. 끝나면 ‘회의 마치기’ — 결정 안 된 안건은 다음 회의로 자동으로 넘어가요.</span>
+            <button className="btn small primary" onClick={() => { if (confirm(`회의를 마칠까요?${openCount ? `\n결정 안 된 안건 ${openCount}개는 다음 회의로 넘어갑니다.` : ''}`)) setStatus('done', '회의를 마쳤어요'); }}>■ 회의 마치기</button>
+          </>}
+          {m.status === 'done' && <>
+            <span className="grow">결과 메일을 보내면 사람마다 ‘내가 맡은 일’과 결정 사항이 갑니다.</span>
+            {flags.ai && <button className="btn small" onClick={() => setImporting(true)}>회의록 붙여 넣어 정리</button>}
+            <button className="btn small primary" disabled={!flags.mail} onClick={() => { if (confirm(`${withEmail}명에게 회의 결과 메일을 보낼까요?`)) mail('result', m.id); }}>결과 메일 보내기</button>
+          </>}
+          {m.status === 'closed' && <span className="grow">정리 완료{m.resultSentAt ? ` · 결과 메일 ${new Date(m.resultSentAt).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })}` : ''}.</span>}
         </div>
-        <label className="field">회의 목표<textarea value={f.purpose} onChange={(e) => set('purpose', e.target.value)} style={{ minHeight: 70 }} placeholder="이번 회의에서 무엇을 점검·정렬·결정하는가" /></label>
-        <div className="grid2">
-          <label className="field">묵상 본문 · 기도 인도<input value={f.devotion} onChange={(e) => set('devotion', e.target.value)} placeholder="예: 행 6:1–7 · 친교국장" /></label>
-          <label className="field">노션 기록 주소<input value={f.notionUrl} onChange={(e) => set('notionUrl', e.target.value)} placeholder="https://…" /></label>
-        </div>
-        <div className="row">
-          <button className="btn small primary" disabled={!dirty} onClick={save}>저장</button>
-          {m.status === 'draft' && <button className="btn small" onClick={() => ops({ type: 'upsert', coll: 'meetings', item: { ...f, status: 'planned' } }, '임원에게 공개했어요')}>임원에게 공개 (예정)</button>}
-          <span className="grow" />
-          <button className="btn small ghost danger" onClick={async () => { if (confirm('이 회의와 안건·할 일을 모두 지울까요? 되돌릴 수 없습니다.')) { if (await ops({ type: 'delete', coll: 'meetings', id: m.id }, '지웠습니다')) onDeleted(); } }}>회의 삭제</button>
-        </div>
+
+        {info && <div style={{ display: 'grid', gap: 10, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+          <label className="field">회의 이름<input value={f.title} onChange={(e) => set('title', e.target.value)} /></label>
+          <div className="grid2">
+            <label className="field">날짜<input type="date" value={f.date} onChange={(e) => set('date', e.target.value)} /></label>
+            <label className="field">시간<input type="time" value={f.time} onChange={(e) => set('time', e.target.value)} /></label>
+            <label className="field">장소<input value={f.place} onChange={(e) => set('place', e.target.value)} placeholder="예: KDC 회의실 / Zoom" /></label>
+            <label className="field">진행 단계<select value={f.status} onChange={(e) => set('status', e.target.value)}>{Object.entries(MEETING_STATUS).map(([k, v]) => <option key={k} value={k}>{v}{k === 'draft' ? ' (임원에게 안 보임)' : ''}</option>)}</select></label>
+          </div>
+          <label className="field">회의 목표<textarea value={f.purpose} onChange={(e) => set('purpose', e.target.value)} style={{ minHeight: 60 }} placeholder="이번 회의에서 무엇을 점검·정렬·결정하는가" /></label>
+          <div className="grid2">
+            <label className="field">묵상 본문 · 기도 인도<input value={f.devotion} onChange={(e) => set('devotion', e.target.value)} placeholder="예: 행 6:1–7 · 친교국장" /></label>
+            <label className="field">노션 기록 주소<input value={f.notionUrl} onChange={(e) => set('notionUrl', e.target.value)} placeholder="https://…" /></label>
+          </div>
+          <div className="row">
+            <button className="btn small primary" disabled={!dirty} onClick={async () => { if (await save()) setInfo(false); }}>저장</button>
+            <span className="grow" />
+            {m.status !== 'draft' && <button className="link small" disabled={!flags.mail} onClick={() => { if (confirm(`${withEmail}명에게 아젠다 메일을 다시 보낼까요?`)) mail('agenda', m.id); }}>아젠다 다시 보내기</button>}
+            {m.status === 'closed' && <button className="link small" disabled={!flags.mail} onClick={() => { if (confirm('결과 메일을 다시 보낼까요?')) mail('result', m.id); }}>결과 다시 보내기</button>}
+            <button className="btn small ghost danger" onClick={async () => { if (confirm('이 회의와 안건·할 일을 모두 지울까요? 되돌릴 수 없습니다.')) { if (await ops({ type: 'delete', coll: 'meetings', id: m.id }, '지웠습니다')) onDeleted(); } }}>회의 삭제</button>
+          </div>
+        </div>}
       </section>
 
-      <section className="panel">
-        <div className="row"><h3 className="grow">메일</h3><span className="small muted">이메일 등록 {withEmail}/{active.length}명</span></div>
-        <div className="row">
-          <button className="btn small primary" disabled={!flags.mail || !items.length} onClick={() => { if (dirty) return say('먼저 저장해 주세요'); if (confirm(`${withEmail}명에게 아젠다 메일을 보낼까요?${m.status === 'draft' ? '\n(보내면 임원에게 공개됩니다)' : ''}`)) mail('agenda', m.id); }}>아젠다 메일 보내기</button>
-          <button className="btn small" disabled={!flags.mail} onClick={() => { if (confirm(`${withEmail}명에게 회의 결과(결정·할 일) 메일을 보낼까요?\n사람마다 '내가 맡은 일'이 맨 위에 들어갑니다.`)) mail('result', m.id); }}>결과 메일 보내기</button>
-          {flags.ai && <button className="btn small" onClick={() => setImporting(true)}>회의록 붙여 넣어 정리</button>}
-        </div>
-        <p className="small muted">{doc.settings.autoAgenda ? '‘예정’ 상태인 회의는 회의 전날 아침(또는 당일 아침) 아젠다가 자동으로 나갑니다. 이미 보냈으면 다시 보내지 않아요.' : '아젠다 자동 발송이 꺼져 있어요 (설정).'}</p>
-      </section>
-
-      <section className="panel">
-        <div className="row"><h3 className="grow">출석</h3>
-          <span className={'small ' + (attendedCore >= quorumNeed ? 't-green' : 't-muted')}>Core {attendedCore}/{core.length} 출석 · 정족수(3분의 2) {quorumNeed}명 {attendedCore >= quorumNeed ? '충족' : ''}</span>
-        </div>
+      <details className="panel fold" open={m.status === 'live'}>
+        <summary><b>출석</b> <span className={'small ' + (attendedCore >= quorumNeed ? 't-green' : 't-muted')}>Core {attendedCore}/{core.length}명 · 정족수 {quorumNeed}명 {attendedCore >= quorumNeed ? '충족' : ''}</span></summary>
         <div className="row">
           {active.map((x) => <button key={x.id} className="chip" aria-pressed={m.attendance.includes(x.id)} onClick={() => toggleAtt(x.id)}>{memberLabel(x)}<small>{MEMBER_TYPES[x.type].label}</small></button>)}
         </div>
-      </section>
+      </details>
 
       {m.status !== 'closed' && <CarryBanner doc={doc} m={m} ops={ops} />}
-      <div className="row"><h3 className="grow" style={{ fontSize: 20, fontWeight: 800 }}>안건 {items.length}개 · {total}분</h3><button className="btn small primary" onClick={addItem}>+ 안건</button></div>
-      {items.map((it, i) => <ItemCard key={it.id} doc={doc} it={it} ops={ops} ai={ai} aiBusy={aiBusy} flags={flags} onUp={() => move(i, -1)} onDown={() => move(i, 1)} first={i === 0} last={i === items.length - 1} />)}
+      <div className="row"><h3 className="grow" style={{ fontSize: 20, fontWeight: 800 }}>안건 {items.length}개 · {total}분{carried > 0 && <span className="small" style={{ fontWeight: 600, marginLeft: 8 }}><Pill tone="yellow">↻ 지난 회의에서 {carried}개</Pill></span>}</h3>
+        <button className="link small" onClick={() => setAllOpen((x) => !x)}>{allOpen ? '모두 접기' : '모두 펼치기'}</button>
+        <button className="btn small primary" onClick={addItem}>+ 안건</button></div>
+      {items.map((it, i) => <ItemCard key={it.id} allOpen={allOpen} doc={doc} it={it} ops={ops} ai={ai} aiBusy={aiBusy} flags={flags} onUp={() => move(i, -1)} onDown={() => move(i, 1)} first={i === 0} last={i === items.length - 1} />)}
 
-      <section className="panel">
-        <div className="row"><h3 className="grow">안건과 따로 정한 할 일</h3></div>
+      <details className="panel fold" open={looseTasks.length > 0}>
+        <summary><b>안건과 따로 정한 할 일</b> <span className="small muted">{looseTasks.length}개</span></summary>
         <TaskList doc={doc} tasks={looseTasks} ops={ops} />
         <AddTask doc={doc} base={{ meetingId: m.id }} ops={ops} />
-      </section>
+      </details>
 
-      <section className="panel">
-        <h3>회의 메모 · 미결 사항</h3>
+      <details className="panel fold" open={!!m.notes}>
+        <summary><b>회의 메모 · 미결 사항</b></summary>
         <textarea className="mini-input" style={{ minHeight: 120 }} value={f.notes} onChange={(e) => set('notes', e.target.value)} placeholder="미결 사항, 다음 점검 질문, 회의 중 메모" />
         <div className="grid2">
           <label className="field">다음 회의 안내<input value={f.nextNote} onChange={(e) => set('nextNote', e.target.value)} placeholder="예: 12/18(목) 저녁 7:30 · KDC" /></label>
           <label className="field">기록 담당<input value={f.recorder} onChange={(e) => set('recorder', e.target.value)} /></label>
         </div>
         <div className="row"><button className="btn small primary" disabled={!dirty} onClick={save}>저장</button></div>
-      </section>
+      </details>
       {importing && <ImportModal doc={doc} meeting={m} ops={ops} say={say} onClose={() => setImporting(false)} />}
     </div>
   );
 }
 
-function ItemCard({ doc, it, ops, ai, aiBusy = {}, flags = {}, onUp, onDown, first, last }) {
+function ItemCard({ doc, it, ops, ai, aiBusy = {}, flags = {}, onUp, onDown, first, last, allOpen }) {
   const [edit, setEdit] = useState(it.title === '새 안건');
+  const [open, setOpen] = useState(it.title === '새 안건');
+  useEffect(() => { if (allOpen != null) setOpen(allOpen); }, [allOpen]);
+  const [proxy, setProxy] = useState(false);
   const [f, setF] = useState(it);
   useEffect(() => setF(it), [it]);
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
@@ -314,19 +361,33 @@ function ItemCard({ doc, it, ops, ai, aiBusy = {}, flags = {}, onUp, onDown, fir
     if (ok && canAi && ['passed', 'approved', 'noted'].includes(o) && !it.followupsAt) ai('followups', it.id);
   };
   const aiTasks = tasks.filter((x) => x.ai);
+  const voteState = it.kind !== 'decision' ? '' : it.outcome !== 'open' ? '' : it.voteOpen ? 'open' : 'ready';
+  const startVote = (toDecision) => ops({ type: 'upsert', coll: 'items', item: { ...it, kind: 'decision', voteOpen: true } }, toDecision ? '투표 안건으로 바꾸고 투표를 열었어요 — 임원 화면에 바로 떠요' : '투표를 열었어요 — 임원 화면에 바로 떠요');
+  const ckDone = it.checklist.filter((c) => c.done).length;
 
   return (
-    <article className={'agenda-item k-' + it.kind}>
+    <article className={'agenda-item k-' + it.kind + (open ? '' : ' folded')}>
       <div className="meta">
+        <button className="fold-btn" aria-expanded={open} onClick={() => setOpen((x) => !x)} aria-label={open ? '접기' : '펼치기'}>{open ? '▾' : '▸'}</button>
         <KindPill kind={it.kind} />{it.unit && <span>{unitName(it.unit)}</span>}{it.presenter && <span>· {it.presenter}</span>}{it.minutes ? <span>· {it.minutes}분</span> : null}
         <OutcomePill outcome={it.outcome} />
         {it.carryCount > 0 && <Pill tone="yellow">↻ 이월 {it.carryCount}회 · 처음 {fmtDate(doc.meetings.find((x) => x.id === it.firstMeetingId)?.date, false) || '지난 회의'}</Pill>}
         <span style={{ flex: 1 }} />
         <button className="btn small ghost" onClick={onUp} disabled={first} aria-label="위로">↑</button>
         <button className="btn small ghost" onClick={onDown} disabled={last} aria-label="아래로">↓</button>
-        <button className="btn small" onClick={() => setEdit((x) => !x)}>{edit ? '닫기' : '편집'}</button>
+        <button className="btn small" onClick={() => { setEdit((x) => !x); setOpen(true); }}>{edit ? '닫기' : '편집'}</button>
       </div>
-      {!edit ? <>
+      {!open ? (
+        <button className="fold-title" onClick={() => setOpen(true)}>
+          <h4>{it.title}</h4>
+          {it.kind !== 'report' && <span className="small muted">
+            {owner.member ? `책임자 ${memberLabel(owner.member)}` : <span className="t-red">책임자 없음</span>}
+            {it.checklist.length > 0 && ` · 정할 것 ${ckDone}/${it.checklist.length}`}
+            {voteState === 'open' && <> · <b className="t-red">투표 중 {t.yes + t.no + t.abstain + t.recuse}/{core.length}</b></>}
+            {tasks.length > 0 && ` · 할 일 ${tasks.filter((x) => x.status === 'done').length}/${tasks.length}`}
+          </span>}
+        </button>
+      ) : !edit ? <>
         <h4>{it.title}</h4>
         {it.narrative && <p className="body">{it.narrative}</p>}
         {it.history && <p className="small" style={{ whiteSpace: 'pre-wrap', background: 'var(--tint)', padding: '8px 10px' }}><b>지난 논의</b>{'\n'}{it.history}</p>}
@@ -358,13 +419,23 @@ function ItemCard({ doc, it, ops, ai, aiBusy = {}, flags = {}, onUp, onDown, fir
         </div>
       )}
 
+      {open && <>
       {it.kind !== 'report' && <Checklist it={it} ops={ops} ai={ai} busy={aiBusy['checklist' + it.id]} canAi={canAi} />}
 
-      {it.kind === 'decision' && (
+      {/* 투표: 논의 → 투표로 전환 / 투표 시작 / 진행 / 마감 */}
+      {it.outcome === 'open' && it.kind !== 'report' && it.kind !== 'decision' && (
+        <div className="vote-cta"><span className="grow small">논의가 충분히 됐으면 Core 임원 투표로 결정할 수 있어요.</span><button className="btn small primary" onClick={() => { if (confirm('이 안건을 투표 안건으로 바꾸고 투표를 열까요?\n국장·공동체장 화면에 바로 투표 버튼이 떠요.')) startVote(true); }}>🗳 투표로 전환</button></div>
+      )}
+      {voteState === 'ready' && (
+        <div className="vote-cta"><span className="grow small">투표 전이에요. 논의가 끝나면 투표를 여세요.</span><button className="btn small primary" onClick={() => startVote(false)}>🗳 투표 시작</button></div>
+      )}
+
+      {it.kind === 'decision' && (voteState === 'open' || Object.keys(it.votes).length > 0) && (
         <div className="panel" style={{ background: 'var(--tint)', borderColor: 'transparent' }}>
           <div className="row">
-            <b className="grow">투표</b>
-            {it.outcome === 'open' && <label className="check" style={{ fontSize: 14 }}><input type="checkbox" checked={it.voteOpen} onChange={(e) => ops({ type: 'upsert', coll: 'items', item: { ...it, voteOpen: e.target.checked } }, e.target.checked ? '투표를 열었어요' : '투표를 닫았어요')} />임원 앱에서 투표 받기</label>}
+            <b className="grow">🗳 투표 {voteState === 'open' ? <span className="t-red">진행 중</span> : <span className="muted">마감</span>}</b>
+            {voteState === 'open' && <button className="btn small" onClick={() => ops({ type: 'upsert', coll: 'items', item: { ...it, voteOpen: false } }, '투표를 마감했어요')}>투표 마감</button>}
+            {it.outcome === 'open' && !it.voteOpen && <button className="btn small" onClick={() => startVote(false)}>다시 열기</button>}
           </div>
           <VoteBar t={t} />
           <div className="small" style={{ display: 'grid', gap: 2 }}>
@@ -376,14 +447,21 @@ function ItemCard({ doc, it, ops, ai, aiBusy = {}, flags = {}, onUp, onDown, fir
             <span className="muted">🔒 누가 무엇을 찍었는지는 이 관리 화면에만 보여요. 국장·공동체장에게는 결과(승인·보류·반대)만 보입니다.</span>
           </div>
           <p className="small">{t.attendedCore != null ? <>출석 Core {t.attendedCore}명 기준 </> : <>투표한 사람 기준 </>}과반 = 찬성 {Math.floor(t.base / 2) + 1}표 이상 → {t.passes ? <b className="t-green">가결 요건 충족</b> : <b className="t-muted">아직 미충족</b>}{t.quorumOk === false && <span className="t-red"> · 정족수 미달</span>}</p>
-          <div className="tscroll"><table className="tbl"><tbody>
+          {it.outcome === 'open' && (t.yes + t.no) > 0 && <div className="row">
+            <span className="small grow">투표 결과로 기록:</span>
+            <button className={'btn small' + (t.passes ? ' primary' : '')} onClick={() => outcome('passed')}>가결</button>
+            <button className="btn small" onClick={() => outcome('rejected')}>부결</button>
+            <button className="btn small" onClick={() => outcome('held')}>보류 (다음 회의로)</button>
+          </div>}
+          <button className="link small" style={{ justifySelf: 'start' }} onClick={() => setProxy((x) => !x)}>{proxy ? '대리 입력 닫기' : '현장 투표 대리 입력 (손 들기·구두 투표)'}</button>
+          {proxy && <div className="tscroll"><table className="tbl"><tbody>
             {core.map((m) => (
               <tr key={m.id}><td>{memberLabel(m)}</td><td style={{ width: 150 }}>
                 <select className="st-sel" value={it.votes[m.id]?.v || ''} onChange={(e) => ops({ type: 'vote', itemId: it.id, memberId: m.id, v: e.target.value }, '')} aria-label={`${memberLabel(m)} 투표`}>
                   <option value="">—</option>{Object.entries(VOTES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                 </select></td></tr>
             ))}
-          </tbody></table></div>
+          </tbody></table></div>}
           {it.recusals.length > 0 && <p className="small muted">회피 사유: {it.recusals.map((r) => r.split(':').slice(1).join(':')).join(' / ')}</p>}
         </div>
       )}
@@ -398,11 +476,11 @@ function ItemCard({ doc, it, ops, ai, aiBusy = {}, flags = {}, onUp, onDown, fir
         {it.kind === 'decision' ? <>
           <button className="btn small" onClick={() => outcome('passed')}>가결</button>
           <button className="btn small" onClick={() => outcome('rejected')}>부결</button>
-          <button className="btn small" onClick={() => outcome('held')}>보류</button>
+          <button className="btn small" onClick={() => outcome('held')}>보류 (다음 회의로)</button>
           <button className="btn small primary" onClick={() => outcome('approved')}>목회자 최종 승인</button>
         </> : <>
           <button className="btn small" onClick={() => outcome('noted')}>논의 완료</button>
-          <button className="btn small" onClick={() => outcome('held')}>보류</button>
+          <button className="btn small" onClick={() => outcome('held')}>보류 (다음 회의로)</button>
         </>}
         {it.outcome !== 'open' && <button className="btn small ghost" onClick={() => outcome('open')}>되돌리기</button>}
       </div>
@@ -419,6 +497,8 @@ function ItemCard({ doc, it, ops, ai, aiBusy = {}, flags = {}, onUp, onDown, fir
         <AddTask doc={doc} base={{ meetingId: it.meetingId, itemId: it.id, unit: it.unit }} ops={ops} />
       </div>
       </>)}
+      {it.carriedFrom && it.outcome === 'open' && <button className="link small" style={{ justifySelf: 'start' }} onClick={() => { if (confirm('이 안건을 이번 회의에서 빼고, 앞으로도 다음 회의로 넘기지 않을까요? (지난 기록은 남아요)')) ops({ type: 'uncarry', itemId: it.id }, '이번 회의에서 뺐어요'); }}>이 안건 빼기 (더는 안 넘김)</button>}
+      </>}
     </article>
   );
 }

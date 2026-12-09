@@ -304,3 +304,19 @@ textarea.mini-input { min-height: 80px; padding: 8px 10px; line-height: 1.55; }
 .ck-row { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; }
 .ck-row .check { font-size: 14px; }
 .ai-tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; margin-right: 6px; background: #efe9ff; color: #5b3fc4; vertical-align: 1px; }
+
+/* 회의 진행 단계 */
+.steps { display: flex; gap: 0; margin: 4px 0 0; padding: 0; list-style: none; counter-reset: st; }
+.steps li { flex: 1; text-align: center; font-size: 12px; font-weight: 700; color: var(--muted); padding: 8px 4px 0; border-top: 4px solid var(--line); }
+.steps li.done { color: var(--ink-2); border-top-color: var(--ink-2); }
+.steps li.now { color: var(--ink); border-top-color: var(--blue); }
+.next-step { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 14px; background: var(--tint); font-size: 14px; }
+details.fold > summary { cursor: pointer; list-style: none; display: flex; gap: 10px; align-items: baseline; }
+details.fold > summary::before { content: '▸'; color: var(--muted); }
+details.fold[open] > summary::before { content: '▾'; }
+details.fold > summary::-webkit-details-marker { display: none; }
+.fold-btn { border: 0; background: none; font-size: 16px; cursor: pointer; padding: 0 4px 0 0; color: var(--ink); }
+.fold-title { all: unset; cursor: pointer; display: grid; gap: 2px; }
+.fold-title:hover h4 { text-decoration: underline; }
+.agenda-item.folded { padding-top: 10px; padding-bottom: 10px; }
+.vote-cta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border: 1.5px dashed var(--red); }
