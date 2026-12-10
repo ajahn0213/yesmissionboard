@@ -87,6 +87,7 @@ export function blankDoc() {
       autoAgenda: true,
       dueReminders: true,
       replyTo: '',
+      voteDisplay: 'simple', // simple: 가결·부결·보류만 / level: 전원 찬성·과반 찬성까지
     },
     members: [], meetings: [], items: [], tasks: [], proposals: [], comments: [], notes: [], mailLog: [],
   };
@@ -174,6 +175,7 @@ export function normItem(i) {
     prepNote: s(i?.prepNote, 600),     // 회의 전에 채워야 할 정보 (AI)
     followupsAt: s(i?.followupsAt, 40),
     voteRequestedAt: s(i?.voteRequestedAt, 40),
+    resultMailedAt: s(i?.resultMailedAt, 40),
   };
 }
 
@@ -250,6 +252,24 @@ export function tally(doc, item) {
     quorumNeed, quorumOk: attendedCore == null ? null : attendedCore >= quorumNeed,
     notVoted: core.filter((m) => !item.votes?.[m.id]).map((m) => m.id),
   };
+}
+
+// 결과를 알릴 투표: 투표가 있었고 결과가 정해졌는데 아직 결과 메일이 안 간 안건
+export const unmailedResults = (d) => d.items.filter((i) => i.kind === 'decision' && Object.keys(i.votes || {}).length && ['passed', 'approved', 'rejected', 'held'].includes(i.outcome) && !i.resultMailedAt);
+
+// ---------- 투표 결과를 임원에게 말하는 방식 (누가 무엇을 골랐는지는 절대 안 씀)
+export function voteResultText(doc, item) {
+  if (item.kind !== 'decision' || item.outcome === 'open' || item.outcome === 'noted') return { headline: '', detail: '' };
+  const t = tally(doc, item);
+  const level = doc.settings?.voteDisplay === 'level' && t.yes > 0;
+  const unanimous = t.yes > 0 && t.no === 0 && t.abstain === 0;
+  const how = level && ['passed', 'approved'].includes(item.outcome) ? (unanimous ? '전원 찬성으로 ' : '과반 찬성으로 ') : '';
+  return {
+    passed: { headline: `${how}가결`, detail: '담당 목회자의 최종 승인을 기다리고 있어요.' },
+    approved: { headline: `${how}가결 · 최종 승인`, detail: '확정됐어요. 책임자에게 후속 작업이 배정됩니다.' },
+    rejected: { headline: '부결', detail: '이번에는 진행하지 않기로 했어요.' },
+    held: { headline: '보류', detail: '다음 회의에서 다시 다뤄요.' },
+  }[item.outcome] || { headline: '', detail: '' };
 }
 
 // ---------- 누가 이 할 일의 담당인가

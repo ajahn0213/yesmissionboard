@@ -1,5 +1,5 @@
 // 데이터 바꾸기 — 서버 전용 (관리자 ops, 임원 행동)
-import { normMember, normMeeting, normItem, normTask, normProposal, normNote, uid, tally, isMine, VOTES, TASK_STATUS, OUTCOMES, unresolvedFor, fmtDate, ownerOf, nextMeeting } from './model';
+import { normMember, normMeeting, normItem, normTask, normProposal, normNote, voteResultText, uid, tally, isMine, VOTES, TASK_STATUS, OUTCOMES, unresolvedFor, fmtDate, ownerOf, nextMeeting } from './model';
 
 const COLL = { members: normMember, meetings: normMeeting, items: normItem, tasks: normTask, proposals: normProposal };
 const now = () => new Date().toISOString();
@@ -126,6 +126,7 @@ export function applyAdminOp(d, op) {
         defaultPlace: String(v.defaultPlace ?? d.settings.defaultPlace).slice(0, 120),
         defaultTime: /^\d{2}:\d{2}$/.test(v.defaultTime || '') ? v.defaultTime : d.settings.defaultTime,
         autoAgenda: v.autoAgenda ?? d.settings.autoAgenda,
+        voteDisplay: v.voteDisplay === 'level' ? 'level' : v.voteDisplay === 'simple' ? 'simple' : d.settings.voteDisplay || 'simple',
         dueReminders: v.dueReminders ?? d.settings.dueReminders,
         replyTo: String(v.replyTo ?? d.settings.replyTo).slice(0, 120),
       };
@@ -211,7 +212,7 @@ export function viewForMember(d, me) {
     }),
     notes: (d.notes || []).filter((n) => ids.has(n.meetingId)),
     // 투표: 내 표만. 몇 대 몇·누가 무엇을 찍었는지·회피 사유는 담당 목회자 화면에만
-    items: d.items.filter((i) => ids.has(i.meetingId)).map(({ votes, recusals, ...i }) => ({ ...i, myVote: votes[me.id]?.v || '' })),
+    items: d.items.filter((i) => ids.has(i.meetingId)).map((full) => { const { votes, recusals, ...i } = full; return { ...i, myVote: votes[me.id]?.v || '', resultText: voteResultText(d, full).headline }; }),
     tasks: d.tasks,
     comments: d.comments.filter((c) => ids.has(d.items.find((i) => i.id === c.itemId)?.meetingId)),
     proposals: d.proposals.filter((p) => p.by === me.id),

@@ -1,8 +1,8 @@
 // 메일 보내기 묶음 — 개인 링크 만들기 + 사람마다 보내기 + 기록 (서버 전용)
 import { updateDoc, getDoc } from './store';
 import { randomToken, sha, encrypt, decrypt } from './secure';
-import { agendaMail, resultMail, linkMail, reminderMail, voteMail, sendMail, mailReady } from './mail';
-import { isMine, pendingVotes } from './model';
+import { agendaMail, resultMail, linkMail, reminderMail, voteMail, voteResultMail, sendMail, mailReady } from './mail';
+import { isMine, pendingVotes, unmailedResults } from './model';
 import { applyAdminOp, autoCarry } from './ops';
 import { runForMeeting } from './aiRun';
 
@@ -28,6 +28,7 @@ export const linkOf = (m, appUrl) => `${appUrl}/in/${memberToken(m)}`;
 export async function deliver({ kind, meetingId, memberIds, itemIds, appUrl, auto = false }) {
   if (!mailReady()) throw new Error('메일 설정(GMAIL_USER·GMAIL_APP_PASSWORD)이 없어 보낼 수 없습니다.');
   if (kind === 'vote') return deliverVotes({ itemIds, appUrl, auto });
+  if (kind === 'voteResult') return deliverVoteResults({ itemIds, appUrl, auto });
   let d = await getDoc();
   // 아젠다를 보낼 때, 지난 회의에서 결정되지 않은 안건을 이 회의로 먼저 올림
   if (kind === 'agenda' && meetingId && d.meetings.some((m) => m.id === meetingId)) {
@@ -54,7 +55,7 @@ export async function deliver({ kind, meetingId, memberIds, itemIds, appUrl, aut
   await updateDoc((x) => {
     const mt = meetingId && x.meetings.find((m) => m.id === meetingId);
     if (mt && sent.length && kind === 'agenda') { mt.agendaSentAt = new Date().toISOString(); if (mt.status === 'draft') mt.status = 'planned'; }
-    if (mt && sent.length && kind === 'result') { mt.resultSentAt = new Date().toISOString(); if (mt.status !== 'closed') mt.status = 'closed'; autoCarry(x); }
+    if (mt && sent.length && kind === 'result') { mt.resultSentAt = new Date().toISOString(); if (mt.status !== 'closed') mt.status = 'closed'; x.items.forEach((i) => { if (i.meetingId === mt.id && i.outcome !== 'open' && !i.resultMailedAt) i.resultMailedAt = mt.resultSentAt; }); autoCarry(x); }
     x.mailLog.push({ at: new Date().toISOString(), kind, meetingId: meetingId || '', sent: sent.length, failed: failed.length, auto });
     return x;
   });
@@ -100,6 +101,31 @@ export async function deliverVotes({ itemIds, appUrl, auto = false }) {
   await updateDoc((x) => {
     if (sent.length) x.items.forEach((i) => { if (items.some((k) => k.id === i.id)) i.voteRequestedAt = new Date().toISOString(); });
     x.mailLog.push({ at: new Date().toISOString(), kind: 'vote', meetingId: '', sent: sent.length, failed: failed.length, auto });
+    return x;
+  });
+  return { sent: sent.length, failed, skipped };
+}
+
+// 투표 결과: 활동 중인 임원 전체에게 (결과만)
+export async function deliverVoteResults({ itemIds, appUrl, auto = false }) {
+  let d = await getDoc();
+  const items = itemIds?.length ? d.items.filter((i) => itemIds.includes(i.id) && i.kind === 'decision' && i.outcome !== 'open') : unmailedResults(d);
+  if (!items.length) throw new Error('알릴 투표 결과가 없어요. 먼저 가결·부결·보류를 기록해 주세요.');
+  const act = d.members.filter((m) => m.active);
+  const targets = act.filter((m) => okEmail(m.email));
+  const skipped = act.filter((m) => !okEmail(m.email)).map((m) => m.name || m.title);
+  if (!targets.length) throw new Error('이메일이 있는 임원이 없습니다. [임원] 탭에서 넣어 주세요.');
+  d = await ensureLinks(targets.map((m) => m.id));
+  const sent = [], failed = [];
+  for (const t0 of targets) {
+    const m = d.members.find((x) => x.id === t0.id);
+    try { await sendMail({ to: m.email, ...voteResultMail(d, m, items, linkOf(m, appUrl)), replyTo: d.settings.replyTo }); sent.push(m.id); }
+    catch (e) { failed.push(m.name || m.title); console.error('[mail]', e.message); }
+  }
+  await updateDoc((x) => {
+    const at = new Date().toISOString();
+    if (sent.length) x.items.forEach((i) => { if (items.some((k) => k.id === i.id)) i.resultMailedAt = at; });
+    x.mailLog.push({ at, kind: 'voteResult', meetingId: '', sent: sent.length, failed: failed.length, auto });
     return x;
   });
   return { sent: sent.length, failed, skipped };

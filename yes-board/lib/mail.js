@@ -1,5 +1,5 @@
 // 메일 — 아젠다 · 회의 결과 · 개인 링크 · 기한 알림 (Gmail 앱 비밀번호) — 서버 전용
-import { ITEM_KINDS, MEMBER_OUTCOMES as OUTCOMES, TASK_STATUS, unitName, meetingWhen, itemsOf, isMine, fmtDate, ownerOf, memberLabel } from './model';
+import { ITEM_KINDS, MEMBER_OUTCOMES as OUTCOMES, TASK_STATUS, unitName, meetingWhen, itemsOf, isMine, fmtDate, ownerOf, memberLabel, voteResultText } from './model';
 
 export const mailReady = () => Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -82,8 +82,9 @@ export function resultMail(d, meeting, member, link) {
   const taskRow = (t) => `<li style="margin:4px 0;"><b>${esc(t.title)}</b> <span style="font-size:12px;color:#6d7478;">— ${esc(unitName(t.unit) || '담당 미정')}${t.helpers ? ' / 협력 ' + esc(t.helpers) : ''}${t.due ? ' · 기한 ' + esc(fmtDate(t.due)) : ''}</span>${t.why ? `<div style="font-size:12px;color:#6d7478;">${esc(t.why)}</div>` : ''}</li>`;
   const decRow = (i) => {
     const o = OUTCOMES[i.outcome];
+    const vr = voteResultText(d, i);
     return `<div style="padding:10px 0;border-bottom:1px solid #e2e2de;">
-<div>${badge(o.label, o.tone)} <b style="font-size:15px;">${esc(i.title)}</b></div>
+<div>${badge(vr.headline || o.label, o.tone)} <b style="font-size:15px;">${esc(i.title)}</b></div>
 ${i.decision ? `<div style="font-size:14px;margin-top:4px;">${nl(i.decision)}</div>` : i.discussion ? `<div style="font-size:14px;color:#3a4c52;margin-top:4px;">${nl(i.discussion)}</div>` : ''}
 </div>`;
   };
@@ -139,5 +140,33 @@ ${i.objective ? `<div style="font-size:13px;margin-top:4px;"><b>정할 것</b> $
     subject: `[임원단] 투표 요청 — ${items[0].title}${items.length > 1 ? ` 외 ${items.length - 1}건` : ''}`,
     html: frame({ eyebrow: 'VOTE', title: '투표를 완료해 주세요', body, foot: FOOT }),
     text: `투표 요청:\n${items.map((i) => '- ' + i.title).join('\n')}\n${link}`,
+  };
+}
+
+// 투표 결과 알림: 임원 전체에게 (결과만 — 누가 무엇을 골랐는지·표 수 없음)
+export function voteResultMail(d, member, items, link) {
+  const tone = { passed: ['#fff5d9', '#8a5a00'], approved: ['#e3f3e8', '#1b6b3a'], rejected: ['#fbe5e8', '#a3172b'], held: ['#e6eef8', '#1d4f8a'] };
+  const rows = items.map((i) => {
+    const vr = voteResultText(d, i); const [bg, fg] = tone[i.outcome] || ['#eee', '#333'];
+    const owner = ownerOf(d, i).member;
+    const tasks = d.tasks.filter((t) => t.itemId === i.id);
+    const mine = tasks.filter((t) => isMine(t, member));
+    return `<div style="margin:14px 0 0;padding:14px 16px;border:1px solid #e2e2de;">
+<div style="display:inline-block;padding:4px 10px;background:${bg};color:${fg};font-weight:800;font-size:14px;">${esc(vr.headline)}</div>
+<div style="font-size:16px;font-weight:800;margin-top:8px;">${esc(i.title)}</div>
+<div style="font-size:13px;color:#6d7478;margin-top:2px;">${esc(vr.detail)}</div>
+${i.decision ? `<div style="font-size:14px;margin-top:8px;"><b>결정 내용</b> ${nl(i.decision)}</div>` : ''}
+${owner && ['passed', 'approved'].includes(i.outcome) ? `<div style="font-size:13px;margin-top:6px;">책임자 ${esc(memberLabel(owner))}${owner.id === member.id ? ' <b style="color:#c11b32;">(나)</b>' : ''}</div>` : ''}
+${mine.length ? `<div style="font-size:13px;margin-top:6px;padding:8px 10px;background:#fff5d9;"><b>내가 할 일</b><ul style="margin:4px 0 0;padding-left:18px;">${mine.map((t) => `<li>${esc(t.title)}${t.due ? ' · ' + esc(fmtDate(t.due)) : ''}</li>`).join('')}</ul></div>` : ''}
+</div>`;
+  }).join('');
+  const body = `<p style="margin:0;">${esc(member.name || member.title)}님, 임원단 투표 결과를 알려 드려요.</p>
+${rows}
+<p style="margin:16px 0 0;font-size:13px;color:#6d7478;">가결된 안건은 담당 목회자의 최종 승인으로 효력이 생깁니다(내규 3장 3절). 개인의 투표 내용은 공개하지 않아요.</p>
+<p style="margin:20px 0 0;">${button(link, '앱에서 보기')}</p>`;
+  return {
+    subject: `[임원단] 투표 결과 — ${items[0].title} ${voteResultText(d, items[0]).headline}${items.length > 1 ? ` 외 ${items.length - 1}건` : ''}`,
+    html: frame({ eyebrow: 'VOTE RESULT', title: '투표 결과', body, foot: FOOT }),
+    text: items.map((i) => `${voteResultText(d, i).headline} — ${i.title}`).join('\n') + `\n${link}`,
   };
 }

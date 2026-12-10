@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   UNITS, MEMBER_TYPES, ITEM_KINDS, MEETING_STATUS, OUTCOMES, TASK_STATUS, VOTES,
-  uid, tally, unitName, memberLabel, meetingWhen, itemsOf, fmtDate, fmtTime, unresolvedFor, ownerOf, pendingVotes, missingVoters, scribesOf,
+  uid, tally, unitName, memberLabel, meetingWhen, itemsOf, fmtDate, fmtTime, unresolvedFor, ownerOf, pendingVotes, missingVoters, scribesOf, unmailedResults, voteResultText,
 } from '@/lib/model';
 import { Pill, KindPill, OutcomePill, VoteBar, dueLabel, Toast, todayStr } from './ui';
 
@@ -143,6 +143,7 @@ function Home({ doc, flags, goMeeting, setTab, ops, mail }) {
         </section>
       </div>
       {voting.length > 0 && <OpenVotes doc={doc} ops={ops} mail={mail} flags={flags} goMeeting={goMeeting} />}
+      {unmailedResults(doc).length > 0 && <ResultsToSend doc={doc} mail={mail} flags={flags} goMeeting={goMeeting} setTab={setTab} />}
       {(late.length > 0 || blocked.length > 0) && (
         <section className="panel">
           <h3>먼저 챙길 일</h3>
@@ -370,6 +371,8 @@ function ItemCard({ doc, it, ops, ai, mail, aiBusy = {}, flags = {}, onUp, onDow
   const outcome = async (o) => {
     const ok = await ops({ type: 'outcome', itemId: it.id, outcome: o, decision: f.decision }, o === 'approved' ? '최종 승인했어요' : '결과를 기록했어요');
     if (ok && canAi && ['passed', 'approved', 'noted'].includes(o) && !it.followupsAt) ai('followups', it.id);
+    const mt = doc.meetings.find((x) => x.id === it.meetingId);
+    if (ok && flags.mail && it.kind === 'decision' && Object.keys(it.votes).length && o !== 'noted' && mt && ['done', 'closed'].includes(mt.status) && confirm(`회의가 끝난 뒤 정해진 결과예요. 임원 전체에게 메일로 알릴까요?\n“${it.title}” — ${voteResultText(doc, { ...it, outcome: o }).headline}`)) mail('voteResult', null, null, [it.id]);
   };
   const aiTasks = tasks.filter((x) => x.ai);
   const voteState = it.kind !== 'decision' ? '' : it.outcome !== 'open' ? '' : it.voteOpen ? 'open' : 'ready';
@@ -608,6 +611,26 @@ function DraftModal({ doc, meeting, ops, say, onClose }) {
   );
 }
 
+/* ================= 투표 결과 알리기 */
+function ResultsToSend({ doc, mail, flags, goMeeting }) {
+  const items = unmailedResults(doc);
+  return (
+    <section className="panel">
+      <div className="row">
+        <h3 className="grow">📮 아직 알리지 않은 투표 결과 <span className="muted" style={{ fontWeight: 600, fontSize: 14 }}>· {items.length}건</span></h3>
+        <button className="btn small primary" disabled={!flags.mail} onClick={() => { if (confirm(`임원 전체에게 투표 결과 ${items.length}건을 메일로 보낼까요?\n(결과만 가요 — 누가 무엇을 골랐는지·표 수는 보내지 않아요)`)) mail('voteResult'); }}>임원 전체에게 결과 메일</button>
+      </div>
+      <div className="list">{items.map((i) => (
+        <div key={i.id} className="row">
+          <b className="small" style={{ minWidth: 150 }}>{voteResultText(doc, i).headline}</b>
+          <button className="link grow" style={{ textAlign: 'left' }} onClick={() => goMeeting(i.meetingId)}>{i.title}</button>
+        </div>
+      ))}</div>
+      <p className="small muted" style={{ margin: 0 }}>메일에는 이렇게 보여요: 결과(가결·부결·보류) · 결정 내용 · 책임자 · 받는 사람이 할 일. 표시 방식은 [설정 → 투표 결과 알리는 방식]에서 바꿀 수 있어요. 회의 결과 메일로 이미 나간 안건은 여기 안 떠요.</p>
+    </section>
+  );
+}
+
 /* ================= 미뤄진 투표 (회의 밖에서 메일로 받는 투표) */
 function OpenVotes({ doc, ops, mail, flags, goMeeting }) {
   const items = pendingVotes(doc);
@@ -633,9 +656,12 @@ function OpenVotes({ doc, ops, mail, flags, goMeeting }) {
                 {miss.length > 0 && <span className="muted"> · 아직: {miss.map(memberLabel).join(', ')}</span>}
                 {i.voteRequestedAt && <span className="muted"> · 요청 메일 {new Date(i.voteRequestedAt).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })}</span>}</span>
               <div className="row">
-                <button className={'btn small' + (t.passes ? ' primary' : '')} onClick={() => ops({ type: 'outcome', itemId: i.id, outcome: 'passed' }, '가결로 기록했어요')}>가결</button>
-                <button className="btn small" onClick={() => ops({ type: 'outcome', itemId: i.id, outcome: 'rejected' }, '부결로 기록했어요')}>부결</button>
-                <button className="btn small" onClick={() => ops({ type: 'outcome', itemId: i.id, outcome: 'held' }, '보류 — 다음 회의로 넘어가요')}>보류 (다음 회의로)</button>
+                {[['passed', '가결', '가결로 기록했어요'], ['rejected', '부결', '부결로 기록했어요'], ['held', '보류 (다음 회의로)', '보류 — 다음 회의로 넘어가요']].map(([o, label, msg]) => (
+                  <button key={o} className={'btn small' + (o === 'passed' && t.passes ? ' primary' : '')} onClick={async () => {
+                    if (!(await ops({ type: 'outcome', itemId: i.id, outcome: o }, msg))) return;
+                    if (flags.mail && confirm(`임원 전체에게 결과를 메일로 알릴까요?\n“${i.title}” — ${voteResultText(doc, { ...i, outcome: o }).headline}\n(누가 무엇을 골랐는지는 보내지 않아요)`)) mail('voteResult', null, null, [i.id]);
+                  }}>{label}</button>
+                ))}
                 {miss.length > 0 && <button className="link small" disabled={!flags.mail} onClick={() => { if (confirm(`${miss.map(memberLabel).join(', ')}에게 이 안건 투표 요청 메일을 보낼까요?`)) mail('vote', null, null, [i.id]); }}>이 안건만 요청</button>}
               </div>
             </div>
@@ -996,6 +1022,15 @@ function Settings({ doc, ops, flags }) {
         <div className="row"><button className="btn small primary" onClick={() => ops({ type: 'settings', value: f })}>저장</button></div>
       </section>
       <section className="panel">
+        <h3>투표 결과 알리는 방식</h3>
+        <p className="small muted" style={{ margin: 0 }}>임원 앱과 결과 메일에 보이는 말이에요. 어느 쪽이든 누가 무엇을 골랐는지와 표 수는 보이지 않아요 (이 관리 화면에서만 보여요).</p>
+        <label className="check" style={{ alignItems: 'flex-start' }}><input type="radio" name="vd" checked={f.voteDisplay !== 'level'} onChange={() => set('voteDisplay', 'simple')} />
+          <span><b>결과만 (추천)</b> — ‘가결’ · ‘부결’ · ‘보류’<br /><span className="small muted">반대가 있었는지도 드러나지 않아서, 소수 의견을 낸 사람을 짐작하는 일이 없어요.</span></span></label>
+        <label className="check" style={{ alignItems: 'flex-start' }}><input type="radio" name="vd" checked={f.voteDisplay === 'level'} onChange={() => set('voteDisplay', 'level')} />
+          <span><b>찬성 정도까지</b> — ‘전원 찬성으로 가결’ · ‘과반 찬성으로 가결’ · ‘부결’ · ‘보류’<br /><span className="small muted">만장일치를 함께 기뻐할 수 있지만, ‘과반’이 나오면 누가 반대했는지 짐작할 수 있어요. 부결은 정도를 표시하지 않아요.</span></span></label>
+        <div className="row"><button className="btn small primary" disabled={(f.voteDisplay || 'simple') === (doc.settings.voteDisplay || 'simple')} onClick={() => ops({ type: 'settings', value: f }, '저장했어요')}>저장</button></div>
+      </section>
+      <section className="panel">
         <h3>연결 상태</h3>
         <p className="small">메일 (Gmail): {flags.mail ? <b className="t-green">연결됨</b> : <b className="t-red">없음 — GMAIL_USER, GMAIL_APP_PASSWORD</b>}</p>
         <p className="small">자동 발송 (Vercel Cron): {flags.cron ? <b className="t-green">켜짐</b> : <b className="t-red">없음 — CRON_SECRET</b>}</p>
@@ -1004,7 +1039,7 @@ function Settings({ doc, ops, flags }) {
       <section className="panel">
         <h3>최근 보낸 메일</h3>
         <div className="list">{[...doc.mailLog].reverse().slice(0, 15).map((l, k) => (
-          <div key={k} className="small">{new Date(l.at).toLocaleString('ko-KR')} · {{ agenda: '아젠다', result: '회의 결과', link: '개인 링크' }[l.kind] || l.kind} · {l.sent}명{l.failed ? ` · 실패 ${l.failed}` : ''}{l.auto ? ' · 자동' : ''}</div>
+          <div key={k} className="small">{new Date(l.at).toLocaleString('ko-KR')} · {{ agenda: '아젠다', result: '회의 결과', link: '개인 링크', vote: '투표 요청', voteResult: '투표 결과', reminder: '기한 알림' }[l.kind] || l.kind} · {l.sent}명{l.failed ? ` · 실패 ${l.failed}` : ''}{l.auto ? ' · 자동' : ''}</div>
         ))}{!doc.mailLog.length && <p className="small muted">아직 없어요.</p>}</div>
       </section>
     </div>

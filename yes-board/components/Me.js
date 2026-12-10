@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { UNITS, ITEM_KINDS, TASK_STATUS, VOTES, MEMBER_TYPES, MEMBER_OUTCOMES, unitName, meetingWhen, isMine, fmtDate, MEETING_STATUS, ownerOf, memberLabel } from '@/lib/model';
 import { Pill, KindPill, dueLabel, Toast, todayStr } from './ui';
-const OutcomePill = ({ outcome }) => (outcome && outcome !== 'open' ? <Pill tone={MEMBER_OUTCOMES[outcome].tone}>{MEMBER_OUTCOMES[outcome].label}</Pill> : null);
+const OutcomePill = ({ outcome, text }) => (outcome && outcome !== 'open' ? <Pill tone={MEMBER_OUTCOMES[outcome].tone}>{text || MEMBER_OUTCOMES[outcome].label}</Pill> : null);
 
 const H = { 'content-type': 'application/json', 'x-yes-board': '1' };
 
@@ -180,7 +180,7 @@ function ItemView({ v, i, n, act, label }) {
   }
   return (
     <article className={'agenda-item k-' + i.kind}>
-      <div className="meta"><b>{n}</b><KindPill kind={i.kind} />{i.unit && <span>{unitName(i.unit)}</span>}{i.presenter && <span>· {i.presenter}</span>}{i.minutes ? <span>· {i.minutes}분</span> : null}<OutcomePill outcome={i.outcome} />{i.carryCount > 0 && <Pill tone="yellow">↻ 지난 회의에서 넘어옴</Pill>}{iOwn && <Pill tone="blue">내가 책임자</Pill>}</div>
+      <div className="meta"><b>{n}</b><KindPill kind={i.kind} />{i.unit && <span>{unitName(i.unit)}</span>}{i.presenter && <span>· {i.presenter}</span>}{i.minutes ? <span>· {i.minutes}분</span> : null}<OutcomePill outcome={i.outcome} text={i.resultText} />{i.carryCount > 0 && <Pill tone="yellow">↻ 지난 회의에서 넘어옴</Pill>}{iOwn && <Pill tone="blue">내가 책임자</Pill>}</div>
       {label && <span className="small muted">{label}</span>}
       <h4>{i.title}</h4>
       {i.narrative && <p className="body">{i.narrative}</p>}
@@ -305,7 +305,7 @@ function DecisionLog({ v }) {
       <input className="mini-input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="결정 찾기" aria-label="찾기" />
       {list.map((i) => (
         <article key={i.id} className={'agenda-item k-' + i.kind}>
-          <div className="meta"><OutcomePill outcome={i.outcome} /><span>{fmtDate(mt(i.meetingId)?.date)} · {mt(i.meetingId)?.title}</span></div>
+          <div className="meta"><OutcomePill outcome={i.outcome} text={i.resultText} /><span>{fmtDate(mt(i.meetingId)?.date)} · {mt(i.meetingId)?.title}</span></div>
           <h4>{i.title}</h4>
           {i.decision && <div className="decision-box">{i.decision}</div>}
         </article>
